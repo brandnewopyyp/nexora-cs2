@@ -1,0 +1,8 @@
+{
+  "name": "NEXORA CS2",
+  "description": "Монголын Counter-Strike 2 олон нийтийн платформ — Сервер мониторинг, 3D Скин студи, Кланы дайн, Өрсөлдөөнт рейтинг ба NEX Онооны систем.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

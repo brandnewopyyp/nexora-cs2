@@ -1,0 +1,1168 @@
+# NEXORA CS2 — ULTIMATE PREMIUM COUNTER-STRIKE 2 COMMUNITY PLATFORM
+
+## 1. ROLE AND OBJECTIVE
+
+Act as an elite full-stack software engineer, senior UI/UX designer, WebGL shader developer, database architect, DevOps engineer, and CS2 community platform developer.
+
+Build a complete, production-ready Mongolian Counter-Strike 2 community platform called **NEXORA CS2**.
+
+This must not be a simple landing page, generic dashboard, static prototype, or unfinished template.
+
+Create an advanced, visually stunning, fully functional gaming ecosystem.
+
+### Primary reference websites
+
+- https://retro.mn/
+- https://lann.mn/
+- https://novacs.cc/
+- https://skins.lann.mn/3d/
+
+Inspect all publicly accessible pages, navigation systems, layouts, animations, user flows, server browsers, shops, clan pages, leaderboards, and cosmetic customization interfaces.
+
+Use the four attached screenshots as primary visual direction.
+
+Combine the strongest ideas from all three websites into a single cohesive platform using original source code, original branding, and legally permitted assets.
+
+Do not impersonate the reference websites or copy their private source code.
+
+## 2. NON-NEGOTIABLE REQUIREMENTS
+
+- Full frontend and backend.
+- Real persistent database.
+- Real Steam authentication.
+- Real CS2 community server integration.
+- Real-time server monitoring.
+- Functional cosmetic loadout editor.
+- Interactive 3D cosmetic previews.
+- Complete community system.
+- Complete administrative dashboard.
+- Advanced animated backgrounds.
+- Cursor-reactive visual effects.
+- Multiple fully animated themes.
+- Real SVG icons.
+- High-quality game-related images.
+- Mongolian and English translations.
+- Desktop, laptop, tablet, and mobile support.
+- Production deployment configuration.
+- Automated tests.
+- Secure architecture.
+
+Do not use emojis as interface icons.
+
+Do not create fake player counts, fake purchases, fake online statuses, fake authentication, or buttons that do nothing.
+
+If an external integration requires credentials, implement its integration layer and display an honest unconfigured state.
+
+## 3. TECHNOLOGY STACK
+
+Use a modern, maintainable architecture:
+
+- Next.js with App Router
+- React
+- TypeScript strict mode
+- Tailwind CSS
+- shadcn/ui primitives with completely customized styling
+- Motion / Framer Motion
+- GSAP where appropriate
+- Three.js
+- React Three Fiber
+- GLSL fragment shaders
+- Lucide SVG icons
+- PostgreSQL
+- Prisma ORM
+- Redis
+- Background job workers
+- WebSocket or Server-Sent Events
+- Steam OpenID authentication
+- Zod validation
+- S3-compatible object storage
+- Docker and Docker Compose
+- Vitest
+- Playwright
+
+Use stable, mutually compatible package versions.
+
+## 4. VISUAL DESIGN SYSTEM
+
+Create an original premium gaming interface inspired by the attached reference screenshots.
+
+The website should feel like a combination of an esports platform, premium desktop launcher, modern gaming operating system, and cinematic interactive experience.
+
+### Default color palette
+
+- Background: #08090D
+- Primary surface: #121318
+- Secondary surface: #191A21
+- Primary accent: #659BFF
+- Secondary accent: #8B5CF6
+- Text: #F5F5F7
+- Muted text: #8B8E99
+- Online status: #59D98E
+- Premium gold: #F2CB7B
+- Error: #F05252
+
+### Typography
+
+Use:
+
+- Inter for interface text.
+- Space Grotesk for headings.
+- An original esports-style display font for major promotional titles.
+- JetBrains Mono for server addresses and technical information.
+
+Use consistent spacing, alignment, typography, icon sizes, and responsive behavior.
+
+Avoid excessive whitespace, generic SaaS layouts, oversized headings, excessive borders, and repetitive gradients.
+
+## 5. ADVANCED CURSOR-REACTIVE BACKGROUND ENGINE
+
+This is one of the most important features of the entire project.
+
+Create a global interactive background engine using WebGL and GLSL.
+
+The background must appear alive and continuously animated.
+
+Implement:
+
+- Liquid silk motion.
+- Metallic reflections.
+- Fluid gradient distortion.
+- Animated noise.
+- Smooth flowing waves.
+- Interactive light reflections.
+- Cursor-following illumination.
+- Mouse-position-based shader displacement.
+- Subtle ripple distortion.
+- Multi-layer parallax.
+- Atmospheric fog.
+- Slow-moving color fields.
+- Cinematic bloom.
+- Ambient particles.
+- Depth-based lighting.
+
+When the user moves their cursor, the background must smoothly react to its position.
+
+The cursor should feel as though it is moving through a liquid surface.
+
+Use interpolated pointer coordinates and smooth damping. Avoid abrupt jumps.
+
+When the cursor stops moving, the background should continue its ambient animation.
+
+Apply subtle cursor-reactive lighting to cards, navigation items, buttons, and promotional banners.
+
+Implement a centralized animation system using requestAnimationFrame.
+
+Do not re-render the entire React component tree on every pointer movement.
+
+Include:
+
+- Adjustable animation speed.
+- Adjustable glow intensity.
+- Adjustable background brightness.
+- Cursor interaction toggle.
+- Particle toggle.
+- Background animation toggle.
+- FPS limits.
+- Performance mode.
+- Reduced-motion support.
+- Mobile touch interaction.
+- Automatic low-performance-device fallback.
+- WebGL context-loss recovery.
+- CSS fallback for unsupported devices.
+
+Keep UI text readable and do not allow the background to interfere with navigation.
+
+## 6. PREMIUM ANIMATED THEME SYSTEM
+
+Create a fully functional theme customization studio inspired by the first attached screenshot.
+
+Display live animated theme previews in a responsive card grid.
+
+Each theme card must include:
+
+- Live miniature application preview.
+- Animated background.
+- Accurate accent colors.
+- Theme name.
+- Selected checkmark.
+- Animation indicator.
+- Hover preview.
+- Smooth selection transition.
+
+### Implement at least 20 unique themes
+
+1. Obsidian — flowing black metallic silk.
+2. Carbon — minimal graphite surfaces.
+3. Pearl — white and silver reflections.
+4. Aurora — green, cyan, and violet waves.
+5. Ember — orange and red flowing heat.
+6. Silk — soft pink and lavender reflections.
+7. Nebula — deep purple and magenta.
+8. Lava Lamp — orange, yellow, and crimson fluid.
+9. Lagoon — turquoise and ocean blue.
+10. Eclipse — black and purple atmospheric lighting.
+11. Blood Moon — crimson and deep black.
+12. Glacier — blue and icy white.
+13. Midnight — navy and electric blue.
+14. Cyberpunk — violet and neon pink.
+15. Emerald — dark green liquid glass.
+16. Void — nearly black gravitational distortion.
+17. Galaxy — animated cosmic particles.
+18. Titanium — brushed metallic reflections.
+19. Sakura — pink atmospheric petals.
+20. Solar — warm golden flowing light.
+
+Each theme must have its own visual identity and animation behavior.
+
+Do not simply recolor one static gradient twenty times.
+
+Persist theme preferences in the user's account and local storage.
+
+Allow immediate theme switching without a page reload.
+
+## 7. GLOBAL APPLICATION LAYOUT
+
+Create a collapsible left sidebar approximately 240 pixels wide on desktop.
+
+Use actual SVG icons, consistent navigation spacing, expandable sections, hover states, active indicators, and smooth accordion animations.
+
+### Sidebar navigation
+
+**Home**
+
+**Leaderboards**
+
+- Overall ranking
+- Weekly ranking
+- Monthly ranking
+- Seasonal ranking
+- Top clans
+- Hall of fame
+
+**Play**
+
+- All servers
+- Competitive 5v5
+- Casual
+- Retake
+- Deathmatch
+- Movement
+- Surf
+- KZ
+- Duel 1v1
+- Community modes
+- Private servers
+- Match history
+
+**Skinchanger**
+
+- My loadout
+- Cosmetic collection
+- Knives
+- Gloves
+- Agents
+- Stickers
+- Charms
+- 3D inspect
+- Saved presets
+
+**NEX Points**
+
+- Shop
+- Points balance
+- Rewards
+- Gift inventory
+- Redemption history
+
+**Free Perks**
+
+- Daily rewards
+- Challenges
+- Achievements
+- Playtime rewards
+- Event rewards
+
+**Social**
+
+- Friends
+- Player finder
+- Activity feed
+- Reviews
+- Discord
+- Community news
+
+**Clans**
+
+- Clan directory
+- My clan
+- Create clan
+- Clan leaderboard
+- Clan wars
+- Clan history
+
+**Fair Play**
+
+- Rules
+- Bans
+- Mutes
+- Report player
+- Appeal
+- Moderation transparency
+
+**Staff**
+
+- Staff directory
+- Support tickets
+- Staff applications
+- Administrative dashboard
+
+**Settings**
+
+- Appearance
+- Themes
+- Background effects
+- Language
+- Account
+- Privacy
+- Notifications
+- Performance
+
+### Top navigation
+
+Include:
+
+- Original NEXORA logo.
+- Global search.
+- Keyboard-accessible command palette.
+- Live network indicator.
+- Notifications.
+- Theme shortcut.
+- Language selector.
+- Steam login.
+- User avatar.
+- Profile dropdown.
+
+On mobile, use a compact bottom navigation system and an accessible slide-out menu.
+
+## 8. HOME DASHBOARD
+
+Create a visually rich dashboard based on the game mode card arrangement in the attached screenshots.
+
+### Live statistics row
+
+Display real statistics from the backend:
+
+- Total registered players.
+- Players in the last seven days.
+- Players today.
+- Currently online players.
+- VIP members.
+- Active servers.
+- Active matches.
+- Registered clans.
+- Bans.
+- Mutes.
+
+Use attractive SVG icons, animated counters, status labels, and subtle charts.
+
+If statistics are unavailable, display an unavailable state rather than fabricated numbers.
+
+### Game mode cards
+
+Create large portrait-oriented image cards for:
+
+- Casual.
+- Competitive 5v5.
+- Movement.
+- Retake.
+- Deathmatch.
+- Private servers.
+- Surf.
+- Duel.
+
+Each card must include:
+
+- High-quality licensed or original game artwork.
+- Cinematic lighting.
+- Transparent image blending.
+- Game mode title.
+- Online player count.
+- Server count.
+- Quick play action.
+- Interactive hover.
+- Cursor-reactive spotlight.
+- Subtle image parallax.
+- Smooth image scaling.
+- Gradient overlays.
+
+Use actual image assets rather than emoji illustrations.
+
+### Promotional carousel
+
+Create a large cinematic banner system.
+
+Include slides for:
+
+- Competitive seasons.
+- Cosmetic collections.
+- Community events.
+- Clan wars.
+- Server hosting.
+- New updates.
+- Discord community.
+
+Implement automatic transitions, manual controls, progress indicators, touch gestures, and pause-on-hover behavior.
+
+### Community widgets
+
+Include:
+
+- Top players.
+- Top clans.
+- Recent matches.
+- Recent achievements.
+- Popular servers.
+- Latest news.
+- Upcoming community events.
+- Live network status.
+- Optional supporter recognition.
+
+## 9. REAL CS2 SERVER BROWSER
+
+Build a complete community server browsing experience.
+
+Provide:
+
+- Grid view.
+- List view.
+- Compact table view.
+- Favorites.
+- Search.
+- Game mode filters.
+- Map filters.
+- Region filters.
+- Player count filters.
+- Hide empty servers.
+- Hide full servers.
+- Sort by latency.
+- Sort by player count.
+- Sort by activity.
+
+Each server card must show:
+
+- Server name.
+- Map image.
+- Current map.
+- Game mode.
+- Real player count.
+- Maximum capacity.
+- Server address.
+- Online status.
+- Region.
+- Last successful update.
+- Favorite button.
+- Copy connection address.
+- Connect button.
+
+Query authorized community servers using supported Source server query mechanisms.
+
+Implement caching, timeouts, retries, stale-data indicators, health checks, and server status history.
+
+Never allow arbitrary public users to make the backend query unrestricted network addresses.
+
+## 10. COMPETITIVE SYSTEM
+
+Implement an advanced competitive community experience.
+
+Include:
+
+- Ranked matchmaking where supported.
+- Match history.
+- Competitive rating.
+- Seasonal rankings.
+- Skill divisions.
+- Player statistics.
+- Team statistics.
+- Match scoreboards.
+- Win rate.
+- K/D ratio.
+- Headshot percentage.
+- ADR.
+- Playtime.
+- Recent performance charts.
+- Personal records.
+
+Use authoritative events from authorized game servers.
+
+The competitive rating and statistics must never be editable through ordinary user requests.
+
+Do not sell competitive rating, fabricated statistics, or unfair match advantages.
+
+## 11. PREMIUM SKINCHANGER AND COSMETIC STUDIO
+
+Build a visually advanced CS2 cosmetic loadout editor inspired by LANN's 3D viewer, RETRO's loadout system, and NOVACS's cosmetic interface.
+
+All functionality is for virtual game cosmetics only.
+
+### Cosmetic browser
+
+Include:
+
+- Game cosmetic categories.
+- Knife cosmetic previews.
+- Glove cosmetics.
+- Agent appearances.
+- Stickers.
+- Charms.
+- Name tags.
+- Custom cosmetic collections.
+- Search.
+- Rarity filters.
+- Collection filters.
+- Favorites.
+- Recently viewed items.
+
+Display high-quality permitted images for every available cosmetic.
+
+### Cosmetic editor
+
+Implement:
+
+- Wear slider.
+- Numeric float input.
+- Pattern selection.
+- StatTrak preference.
+- Name tag.
+- Sticker placement where supported.
+- Charm selection.
+- CT and T loadout configurations.
+- Favorite cosmetic combinations.
+- Multiple saved presets.
+- Apply and reset actions.
+
+### 3D inspect studio
+
+Use Three.js and React Three Fiber.
+
+Implement:
+
+- Interactive 360-degree model rotation.
+- Drag-to-rotate.
+- Scroll-to-zoom.
+- Mobile pinch gestures.
+- Automatic turntable animation.
+- Multiple camera angles.
+- Reset camera.
+- Studio lighting.
+- Environment reflections.
+- Adjustable background.
+- Screenshot capture.
+- Shareable preset links.
+- Fullscreen preview.
+
+Use legally authorized 3D models and textures.
+
+If a particular 3D model is unavailable, display the available 2D preview and explain that limitation.
+
+### Server integration boundaries
+
+The loadout editor must work independently as a web-based cosmetic preview and preset manager.
+
+Actual in-game synchronization is allowed only through explicitly authorized and policy-compliant community server integrations.
+
+Do not inject code into the CS2 client, modify protected game memory, bypass anti-cheat, falsify Steam inventories, or affect official matchmaking.
+
+## 12. PREMIUM COSMETIC SHOP
+
+Create a cinematic virtual cosmetic shop based on the fourth attached screenshot.
+
+### Featured item section
+
+Include:
+
+- Large product artwork.
+- Item title.
+- Category.
+- Description.
+- Rarity.
+- Points price.
+- Availability.
+- Preview button.
+- Favorite button.
+- Redemption button.
+
+Add a vertical featured-item selector on the right.
+
+Selecting another item must smoothly transition the title, artwork, accent color, description, and price.
+
+### Shop categories
+
+- Membership cosmetics.
+- Profile decorations.
+- Virtual game appearances.
+- Agent cosmetics.
+- Knife cosmetics.
+- Glove cosmetics.
+- Stickers.
+- Charms.
+- Pets.
+- Auras.
+- Animated nameplates.
+- Avatar frames.
+- Profile backgrounds.
+- Clan decorations.
+
+### Shop functionality
+
+- Search and filtering.
+- Item detail pages.
+- Wishlists.
+- Cosmetic inventory.
+- Duration-based entitlements.
+- Giftable earned cosmetics.
+- Redemption codes.
+- Redemption history.
+- Expiration tracking.
+- Newly released collections.
+- Limited-time community rewards.
+
+Use non-withdrawable community points and transparent deterministic rewards.
+
+Do not implement gambling, paid randomized cases, betting, cash-out markets, or speculative token trading.
+
+## 13. NEX POINTS AND REWARD SYSTEM
+
+Create an internal community reward currency called NEX Points.
+
+Users can earn points from legitimate community activity.
+
+Include:
+
+- Daily check-in.
+- Completed challenges.
+- Achievements.
+- Verified playtime.
+- Community events.
+- Seasonal milestones.
+- Moderated promotional rewards.
+
+Use an immutable transaction ledger.
+
+Implement atomic point transactions, duplicate-event protection, balance validation, transaction history, and audit records.
+
+Points must not be redeemable for real money.
+
+## 14. PLAYER PROFILE SYSTEM
+
+Create premium customizable player profile pages.
+
+Include:
+
+- Steam avatar.
+- Steam display name.
+- Profile banner.
+- Animated profile background.
+- Player level.
+- Competitive rating.
+- Rank icon.
+- Achievement showcase.
+- Selected cosmetic showcase.
+- Favorite game modes.
+- Match history.
+- Statistics charts.
+- Clan membership.
+- Friends.
+- Profile privacy settings.
+
+Allow authorized users to personalize profile accent colors, banners, avatar frames, and badges.
+
+Use image cropping, file validation, and safe upload processing.
+
+## 15. CLANS AND CLAN WARS
+
+Create a complete clan management system.
+
+Include:
+
+- Clan creation.
+- Clan tags.
+- Clan logos.
+- Custom banners.
+- Clan descriptions.
+- Member invitations.
+- Membership applications.
+- Clan roles.
+- Clan statistics.
+- Clan rankings.
+- Clan activity feed.
+- Clan match history.
+- Scheduled competitive clan matches.
+
+Create an original interactive fictional territory map for seasonal clan competitions.
+
+Display clan ownership, scheduled matches, season progress, and earned achievements.
+
+Use fair match-based scoring and transparent competition rules.
+
+## 16. SOCIAL AND COMMUNITY SYSTEM
+
+Implement:
+
+- Steam player finder.
+- Friend requests.
+- Friend list.
+- Presence settings.
+- Community activity feed.
+- Community reviews.
+- Announcements.
+- News articles.
+- Patch notes.
+- Event calendar.
+- Notifications.
+- Support tickets.
+- Player reporting.
+- Blocking.
+- Privacy controls.
+
+Integrate Discord through authorized OAuth and bot APIs.
+
+Provide configurable Discord role synchronization for earned ranks, clan roles, and community memberships.
+
+## 17. STEAM AUTHENTICATION
+
+Implement official Steam OpenID login.
+
+Requirements:
+
+- Redirect users to the official Steam authentication service.
+- Validate the authentication response server-side.
+- Associate accounts with validated SteamID64 identifiers.
+- Retrieve permitted Steam profile information.
+- Create secure sessions.
+- Support logout and session revocation.
+- Protect authentication callbacks.
+- Prevent account takeover.
+- Protect against CSRF.
+
+Never request a Steam password directly.
+
+Never create a fake Steam login page.
+
+## 18. PRIVATE SERVER MANAGEMENT
+
+Create a complete private community server management interface.
+
+Include:
+
+- Server availability.
+- Reservation calendar.
+- Server configuration.
+- Game mode selection.
+- Map selection.
+- Player capacity selection.
+- Private access settings.
+- Reservation status.
+- Reservation history.
+- Expiration notifications.
+
+Connect only to authorized server hosting infrastructure.
+
+Create a provider abstraction so hosting providers can be configured without rewriting the application.
+
+Use a background provisioning queue, idempotent jobs, and audited server management operations.
+
+## 19. ADMINISTRATIVE DASHBOARD
+
+Build a separate protected administrative area with premium styling.
+
+Include:
+
+- System overview.
+- User management.
+- Server management.
+- Clan management.
+- Cosmetic catalog management.
+- Image and asset management.
+- Reward management.
+- Announcement editor.
+- News editor.
+- Event management.
+- Support ticket management.
+- Player reports.
+- Bans and mutes.
+- Moderation appeals.
+- Staff management.
+- Role permissions.
+- Audit logs.
+- Database health.
+- Worker health.
+- Integration status.
+- Theme management.
+- Website settings.
+
+### Staff roles
+
+- Helper.
+- Moderator.
+- Senior Moderator.
+- Administrator.
+- Manager.
+- Owner.
+
+Implement granular role-based access control.
+
+Every sensitive operation must be authorized on the backend.
+
+Never grant moderation permissions automatically through cosmetic purchases.
+
+Require confirmation for destructive actions and record all administrative changes.
+
+## 20. GAME SERVER INTEGRATION
+
+Create a separate, documented integration service for authorized CS2 community servers.
+
+Supported integration capabilities may include:
+
+- Server registration.
+- Server heartbeats.
+- Player session events.
+- Match results.
+- Authoritative statistics.
+- Playtime rewards.
+- Approved cosmetic entitlements.
+- Clan identification.
+- Moderation synchronization.
+
+Use authenticated server-to-server communication.
+
+Implement:
+
+- Signed requests.
+- Unique event identifiers.
+- Replay protection.
+- Timestamp validation.
+- Rate limiting.
+- Retry queues.
+- Secret rotation.
+- Structured logs.
+
+Do not implement client-side cheats, anti-cheat circumvention, unauthorized game modifications, or integrations that violate Valve policies.
+
+## 21. ICON AND ASSET REQUIREMENTS
+
+Every important section must have appropriate imagery.
+
+Use Lucide SVG icons or original custom SVG icons.
+
+Use actual icons for navigation, search, settings, server status, rankings, clan features, notifications, and inventory.
+
+Do not use emojis as a substitute for icons.
+
+Create a consistent visual asset library containing:
+
+- Game mode artwork.
+- Map thumbnails.
+- Cosmetic renders.
+- Rank emblems.
+- Achievement badges.
+- Promotional banners.
+- Theme preview backgrounds.
+- Profile decorations.
+- Clan placeholders.
+
+Use original, licensed, or otherwise permitted assets.
+
+Do not hotlink random images from competitor websites.
+
+Maintain an asset provenance document.
+
+Optimize images with WebP and AVIF, responsive sizing, lazy loading, and appropriate caching.
+
+## 22. ADVANCED ANIMATIONS
+
+Implement polished interactions throughout the platform:
+
+- Page transitions.
+- Sidebar accordion animations.
+- Card hover effects.
+- Cursor-reactive spotlights.
+- Smooth modal transitions.
+- Animated dropdowns.
+- Number counters.
+- Skeleton loaders.
+- Button press feedback.
+- Image reveal animations.
+- Staggered grid entrances.
+- Theme morph transitions.
+- Smooth carousel transitions.
+- Rank progression animations.
+- Notification transitions.
+- Background shader transitions.
+
+Animations must feel intentional and responsive.
+
+Avoid excessive effects that reduce readability or responsiveness.
+
+## 23. DATABASE ARCHITECTURE
+
+Design relational database models for:
+
+- Users
+- SteamAccounts
+- Sessions
+- UserPreferences
+- Themes
+- Roles
+- Permissions
+- Servers
+- ServerSnapshots
+- Maps
+- PlayerSessions
+- Matches
+- MatchPlayers
+- PlayerStatistics
+- Rankings
+- Seasons
+- Cosmetics
+- CosmeticCollections
+- CosmeticAssets
+- Loadouts
+- LoadoutItems
+- SavedPresets
+- UserEntitlements
+- RewardTransactions
+- Challenges
+- UserChallenges
+- Achievements
+- UserAchievements
+- Clans
+- ClanMembers
+- ClanInvitations
+- ClanMatches
+- ClanTerritories
+- Friends
+- Notifications
+- Reports
+- Bans
+- Mutes
+- Appeals
+- Tickets
+- TicketMessages
+- Articles
+- Events
+- Reservations
+- GiftRedemptions
+- AuditLogs
+- IntegrationEvents
+- SystemSettings
+
+Create appropriate foreign keys, indexes, constraints, unique identifiers, migrations, and transaction boundaries.
+
+Never rely on frontend state as authoritative persistent storage.
+
+## 24. SECURITY
+
+Implement production-grade security:
+
+- Backend authorization.
+- Input validation.
+- CSRF protection.
+- Secure cookies.
+- Content Security Policy.
+- Rate limiting.
+- XSS prevention.
+- SQL injection prevention.
+- SSRF prevention.
+- Safe file uploads.
+- Session expiration.
+- Secret management.
+- Administrative access protection.
+- Webhook verification.
+- Audit logging.
+- Dependency vulnerability scanning.
+- Privacy controls.
+- Data export and deletion workflows.
+
+Never expose server credentials, Steam API keys, database connection strings, Discord tokens, or administrative secrets to frontend bundles.
+
+## 25. PERFORMANCE
+
+The website should remain smooth on ordinary gaming PCs, laptops, and phones.
+
+Target:
+
+- Smooth 60 FPS animations on capable hardware.
+- Stable 30 FPS performance mode.
+- Efficient shader rendering.
+- Adaptive device pixel ratio.
+- Lazy-loaded 3D scenes.
+- GPU-friendly animations.
+- Cached API responses.
+- Optimized database queries.
+- Reduced network traffic.
+- Fast initial page loading.
+- Minimal layout shifts.
+
+Pause expensive animations when the browser tab is hidden.
+
+Avoid loading all cosmetic images and 3D models simultaneously.
+
+## 26. INTERNATIONALIZATION
+
+Support Mongolian and English across the entire application.
+
+Mongolian must be the default language.
+
+Translate:
+
+- Navigation.
+- Buttons.
+- Forms.
+- Validation messages.
+- Error messages.
+- Settings.
+- Shop.
+- Profile.
+- Leaderboards.
+- Server browser.
+- Administrative dashboard.
+- Notifications.
+- Community pages.
+
+Use Asia/Ulaanbaatar timezone and appropriate Mongolian date formatting.
+
+## 27. PROJECT STRUCTURE
+
+Create a clean monorepo architecture:
+
+- apps/web
+- apps/worker
+- packages/database
+- packages/ui
+- packages/auth
+- packages/server-integration
+- packages/background-engine
+- packages/theme-engine
+- packages/cosmetic-viewer
+- packages/shared
+- public/assets
+- prisma
+- tests
+- docs
+- docker
+
+Include:
+
+- README.md
+- AGENTS.md
+- .env.example
+- Dockerfile
+- docker-compose.yml
+- Architecture documentation
+- API documentation
+- Database migration instructions
+- Steam authentication setup
+- Discord integration setup
+- Server integration documentation
+- Asset license documentation
+- Deployment guide
+
+## 28. TESTING AND VERIFICATION
+
+Test every implemented feature.
+
+Include automated tests for:
+
+- Authentication.
+- Authorization.
+- User preferences.
+- Theme persistence.
+- Server status updates.
+- Favorite servers.
+- Cosmetic filtering.
+- Loadout persistence.
+- Reward transactions.
+- Duplicate-event protection.
+- Clan permissions.
+- Staff permissions.
+- Moderation workflows.
+- Support tickets.
+- Mobile navigation.
+- Responsive layouts.
+- Background interaction.
+- Reduced-motion accessibility.
+- API security.
+
+Use Playwright to test desktop and mobile layouts.
+
+Inspect rendered screenshots at multiple viewport sizes.
+
+Fix visual overflow, broken images, overlapping elements, unreadable text, broken buttons, and layout inconsistencies.
+
+Run linting, type checking, automated tests, and production builds.
+
+## 29. DEVELOPMENT EXECUTION INSTRUCTIONS
+
+Do not merely describe the implementation.
+
+Build the actual project.
+
+Begin by inspecting the reference websites and attached screenshots.
+
+Create a reference audit, architecture plan, database schema, design tokens, and implementation checklist.
+
+Then implement:
+
+1. Project foundation and database.
+2. Global application shell.
+3. Animated background engine.
+4. Theme customization studio.
+5. Home dashboard.
+6. Server browser.
+7. Steam authentication.
+8. Cosmetic studio.
+9. Cosmetic shop and rewards.
+10. Profiles and leaderboards.
+11. Clan and social systems.
+12. Administrative dashboard.
+13. Server integrations.
+14. Security hardening.
+15. Responsive design.
+16. Automated verification.
+17. Production packaging.
+
+Continue implementation across all phases instead of stopping after generating a homepage.
+
+Make sensible engineering decisions independently.
+
+If an external service cannot be tested without credentials, document the limitation and implement the remaining functionality.
+
+## 30. FINAL DELIVERY REQUIREMENTS
+
+Deliver:
+
+- Complete runnable source code.
+- Complete database schema.
+- Database migrations.
+- Clearly labeled development seed data.
+- Fully responsive frontend.
+- Functional backend.
+- Animated WebGL backgrounds.
+- Twenty unique themes.
+- Interactive cosmetic studio.
+- Community features.
+- Administrative dashboard.
+- Deployment configuration.
+- Test results.
+- Desktop and mobile screenshots.
+- Setup documentation.
+- A feature completion report.
+- A list of unverified external integrations.
+
+The final website must feel like a premium, original Mongolian CS2 gaming platform, not a generic template.
+
+Prioritize visual quality, real functionality, security, performance, and maintainability.
+
+The most important visual requirement is the beautiful, continuously animated, cursor-reactive background combined with cinematic image-based cards and a sophisticated gaming dashboard.
+
+**BUILD THE COMPLETE NEXORA CS2 PLATFORM.**

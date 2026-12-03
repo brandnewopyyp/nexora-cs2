@@ -1,0 +1,44 @@
+# NEXORA CS2 V6 — Implementation Checklist
+
+Track every phase across backend schema, real-time infrastructure, UI/UX, security, tests, and browser verification.
+
+- [x] **Phase 1: Repository Audit & Dependency Readiness**
+  - [x] Audit existing `package.json`, `server.ts`, `server/db.ts`, `server/auth.ts`, `server/routes.ts`, `server/sse.ts`, `server/uploads.ts`, `server/gameserverIntegration.ts`
+  - [x] Audit `src/` context, shell, WebGL engine, profile/settings, server browser, clans, and social pages
+  - [x] Install `ws` & `@types/ws` and verify baseline `npm test` (16/16 passing)
+- [x] **Phase 2: Database Migrations & Real-Time Infrastructure**
+  - [x] Non-destructive SQLite WAL migrations & indexes (`chat_channels`, `chat_messages`, `conversations`, `direct_messages`, `user_presence`, `user_blocks`, `parties`, `matchmaking_queues`, `match_lobbies`, `tournaments`, `discord_connections`, `notification_preferences`, `profile_showcase_modules`, `realtime_events`)
+  - [x] Seed 10 default community chat channels & 6 matchmaking queues & default Discord sync rules
+  - [x] Real WebSocket server (`/server/realtime.ts` attached to HTTP server `/ws`) + SSE bridge (`/server/sse.ts`) + sequence replay & rate limits
+  - [x] Client `RealtimeProvider` (`/src/context/RealtimeContext.tsx`) with auth, reconnect backoff, ack, typing, presence & live push
+- [x] **Phase 3: Global Chat, Private Messages, Friends & Presence**
+  - [x] `/server/chat.ts` & `/server/social.ts` + routes (channels, slow mode, replies, reactions, pins, mentions, search, authorized private attachments, blocking, friend requests/favorites, privacy-gated DMs & groups)
+  - [x] Community Hub (`/src/pages/CommunityPage.tsx`) + Floating Chat Drawer + Compact Friends & Presence Drawer + Player Context Menu
+- [x] **Phase 4: Clan Chat, Clan HQ & Party System**
+  - [x] Upgrade Clans API & `/src/pages/ClansPage.tsx` (clan HQ banners/logos, announcements, clan member/officer chat with instant kick/leave revocation, recruitment & calendar)
+  - [x] `/server/party.ts` + `PartyBar.tsx` (up to 5 real players, invites/expire, ready toggle, leader transfer, mode/region, party chat)
+- [x] **Phase 5: Matchmaking, Match Found Overlay, Match Lobby & Live Scoreboard**
+  - [x] `/server/matchmaking.ts` + `/server/gameserverIntegration.ts` extension (transactional queue, accept timeout, map veto with `/assets/cs2/` thumbnails, honest unconfigured server states, live scoreboard w/ spectator delay)
+  - [x] `MatchFoundOverlay.tsx` + `MatchLobbyPage.tsx` + Live Match Scoreboard & Post-Match ELO Summary
+- [x] **Phase 6: Complete Tournament System & Interactive SVG Brackets**
+  - [x] `/server/tournaments.ts` (Single/Double Elim, Round Robin, Groups+Playoffs, rosters, check-in, match reporting, deterministic non-gambling rewards)
+  - [x] `/src/pages/TournamentsPage.tsx` + `BracketViewer.tsx` (zoom, pan, highlight path, animated progression)
+- [x] **Phase 7: Discord Integration & Advanced Notification Center**
+  - [x] Discord OAuth status, guild sync rules, rich presence bridge panel (zero frontend secrets)
+  - [x] Rich Notification Center popover & real-time toast queue (12 categories, unread badges, mark read/delete, quiet mode, soft Web Audio ping)
+- [x] **Phase 8: Custom Profile Showcase & Global Command Palette**
+  - [x] 13-module reorderable Profile Showcase Editor (drag-and-drop + accessible buttons) & showcase rendering on `ProfilePage`
+  - [x] Global Command Palette (`/api/search` across players, friends, clans, servers, cosmetics, tournaments, matches, settings, public channels)
+- [x] **Phase 9: Cinematic Loader, Shell Refinement, WebGL Liquid-Silk Polish**
+  - [x] `CinematicLoader.tsx` tied strictly to `refreshData()` initialization
+  - [x] Updated `AppShell.tsx` navigation, persistent Party Bar, floating Chat & Friends drawers
+  - [x] Refined `BackgroundShaderCanvas.tsx` dark liquid-silk shader + `IntersectionObserver` offscreen pause
+- [x] **Phase 10: Security Hardening, Privacy Controls, GDPR Export/Deletion & Admin Expansion**
+  - [x] Authorized media route `/api/attachments/:id` for DM/clan/party/channel uploads
+  - [x] Privacy controls, JSON export, safe account anonymization/deletion
+  - [x] Admin Dashboard V6 panels (Channels, Moderation, Reports, Parties, Queues, Active Matches, Tournaments, Notifications, Discord, Showcases, Real-Time Health)
+- [x] **Phase 11: i18n (MN/EN), Full Vitest Suite, Docs & Playwright Verification**
+  - [x] Full MN/EN translation parity & `Asia/Ulaanbaatar` formatting
+  - [x] Expanded `tests/nexora.test.ts` covering all V6 systems
+  - [x] Update `README.md`, `.env.example`, `/docs/API.md`
+  - [x] `npm test`, `npm run lint`, `npm run build` + Desktop & Mobile Playwright verification

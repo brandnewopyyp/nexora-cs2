@@ -1,0 +1,378 @@
+// NEXORA CS2 Production PostgreSQL Schema (mirrors server/db.ts SQLite runtime schema)
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                   String   @id
+  steamId64            String?  @unique @map("steam_id64")
+  username             String
+  displayName          String   @map("display_name")
+  avatarUrl            String   @default("") @map("avatar_url")
+  bannerUrl            String?  @map("banner_url")
+  accentColor          String   @default("#659BFF") @map("accent_color")
+  avatarFrame          String   @default("default") @map("avatar_frame")
+  role                 String   @default("Player")
+  level                Int      @default(1)
+  elo                  Int      @default(1000)
+  division             String   @default("Silver Elite")
+  nexPoints            Int      @default(0) @map("nex_points")
+  vipTier              String?  @map("vip_tier")
+  discordId            String?  @unique @map("discord_id")
+  discordUsername      String?  @map("discord_username")
+  privacyProfilePublic Boolean  @default(true) @map("privacy_profile_public")
+  lastSeenAt           DateTime @map("last_seen_at")
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  sessions           Session[]
+  preferences        UserPreference?
+  statistics         PlayerStatistic?
+  loadouts           Loadout[]
+  savedPresets       SavedPreset[]
+  entitlements       UserEntitlement[]     @relation("EntitlementOwner")
+  giftedEntitlements UserEntitlement[]     @relation("EntitlementGifter")
+  rewardLedger       RewardTransaction[]
+  reservations       Reservation[]
+  tickets            Ticket[]
+  reports            Report[]
+  appeals            Appeal[]
+
+  @@map("users")
+}
+
+model Session {
+  id        String   @id
+  userId    String   @map("user_id")
+  tokenHash String   @unique @map("token_hash")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model UserPreference {
+  userId         String @id @map("user_id")
+  themeId        String @default("obsidian") @map("theme_id")
+  language       String @default("mn")
+  bgSettingsJson String @default("{}") @map("bg_settings_json")
+  user           User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_preferences")
+}
+
+model Server {
+  id            String           @id
+  name          String
+  mode          String
+  map           String
+  host          String
+  port          Int
+  region        String           @default("MN-UB")
+  maxPlayers    Int              @default(10) @map("max_players")
+  playersOnline Int              @default(0) @map("players_online")
+  latencyMs     Int?             @map("latency_ms")
+  status        String           @default("unverified")
+  lastCheckedAt DateTime?        @map("last_checked_at")
+  queryError    String?          @map("query_error")
+  isPrivate     Boolean          @default(false) @map("is_private")
+  tickrate      Int              @default(128)
+  vacSecured    Boolean          @default(true) @map("vac_secured")
+  createdAt     DateTime         @default(now()) @map("created_at")
+  snapshots     ServerSnapshot[]
+  matches       Match[]
+
+  @@index([mode])
+  @@map("servers")
+}
+
+model ServerSnapshot {
+  id            String   @id
+  serverId      String   @map("server_id")
+  playersOnline Int      @map("players_online")
+  map           String
+  latencyMs     Int?     @map("latency_ms")
+  status        String
+  recordedAt    DateTime @map("recorded_at")
+  server        Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+
+  @@index([serverId, recordedAt])
+  @@map("server_snapshots")
+}
+
+model Season {
+  id       String   @id
+  name     String
+  nameMn   String   @map("name_mn")
+  status   String
+  startsAt DateTime @map("starts_at")
+  endsAt   DateTime @map("ends_at")
+  matches  Match[]
+
+  @@map("seasons")
+}
+
+model PlayerStatistic {
+  userId          String @id @map("user_id")
+  wins            Int    @default(0)
+  losses          Int    @default(0)
+  kills           Int    @default(0)
+  deaths          Int    @default(0)
+  headshots       Int    @default(0)
+  damageDealt     Int    @default(0) @map("damage_dealt")
+  roundsPlayed    Int    @default(0) @map("rounds_played")
+  playtimeHours   Float  @default(0) @map("playtime_hours")
+  weeklyEloDelta  Int    @default(0) @map("weekly_elo_delta")
+  monthlyEloDelta Int    @default(0) @map("monthly_elo_delta")
+  user            User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("player_statistics")
+}
+
+model Match {
+  id        String    @id
+  serverId  String?   @map("server_id")
+  seasonId  String?   @map("season_id")
+  map       String
+  mode      String
+  scoreCt   Int       @default(0) @map("score_ct")
+  scoreT    Int       @default(0) @map("score_t")
+  status    String    @default("completed")
+  mvpUserId String?   @map("mvp_user_id")
+  startedAt DateTime  @map("started_at")
+  endedAt   DateTime? @map("ended_at")
+  server    Server?   @relation(fields: [serverId], references: [id], onDelete: SetNull)
+  season    Season?   @relation(fields: [seasonId], references: [id], onDelete: SetNull)
+
+  @@map("matches")
+}
+
+model Cosmetic {
+  id             String            @id
+  name           String
+  category       String
+  rarity         String
+  collection     String
+  weaponType     String            @map("weapon_type")
+  primaryColor   String            @map("primary_color")
+  secondaryColor String            @map("secondary_color")
+  patternStyle   String            @map("pattern_style")
+  pointsPrice    Int               @default(0) @map("points_price")
+  durationDays   Int?              @map("duration_days")
+  description    String
+  descriptionMn  String            @map("description_mn")
+  featured       Boolean           @default(false)
+  imageUrl       String?           @map("image_url")
+  supports3D     Boolean           @default(true) @map("supports_3d")
+  loadouts       Loadout[]
+  entitlements   UserEntitlement[]
+
+  @@map("cosmetics")
+}
+
+model Loadout {
+  id            String   @id
+  userId        String   @map("user_id")
+  side          String
+  slot          String
+  cosmeticId    String   @map("cosmetic_id")
+  wearFloat     Float    @default(0.035) @map("wear_float")
+  patternSeed   Int      @default(412) @map("pattern_seed")
+  statTrak      Boolean  @default(true) @map("stat_trak")
+  statTrakKills Int      @default(0) @map("stat_trak_kills")
+  nameTag       String   @default("") @map("name_tag")
+  stickerId     String?  @map("sticker_id")
+  charmId       String?  @map("charm_id")
+  updatedAt     DateTime @map("updated_at")
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cosmetic      Cosmetic @relation(fields: [cosmeticId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, side, slot])
+  @@map("loadouts")
+}
+
+model SavedPreset {
+  id         String   @id
+  userId     String   @map("user_id")
+  name       String
+  configJson String   @map("config_json")
+  shareCode  String   @unique @map("share_code")
+  createdAt  DateTime @default(now()) @map("created_at")
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("saved_presets")
+}
+
+model UserEntitlement {
+  id         String    @id
+  userId     String    @map("user_id")
+  cosmeticId String    @map("cosmetic_id")
+  source     String
+  giftedBy   String?   @map("gifted_by")
+  expiresAt  DateTime? @map("expires_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  user       User      @relation("EntitlementOwner", fields: [userId], references: [id], onDelete: Cascade)
+  gifter     User?     @relation("EntitlementGifter", fields: [giftedBy], references: [id], onDelete: SetNull)
+  cosmetic   Cosmetic  @relation(fields: [cosmeticId], references: [id], onDelete: Cascade)
+
+  @@map("user_entitlements")
+}
+
+model RewardTransaction {
+  id           String   @id
+  userId       String   @map("user_id")
+  amount       Int
+  balanceAfter Int      @map("balance_after")
+  type         String
+  description  String
+  referenceId  String?  @unique @map("reference_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("reward_transactions")
+}
+
+model Clan {
+  id          String          @id
+  name        String          @unique
+  tag         String          @unique
+  description String          @default("")
+  accentColor String          @default("#659BFF") @map("accent_color")
+  elo         Int             @default(1200)
+  wins        Int             @default(0)
+  losses      Int             @default(0)
+  ownerId     String          @map("owner_id")
+  createdAt   DateTime        @default(now()) @map("created_at")
+  territories ClanTerritory[]
+
+  @@map("clans")
+}
+
+model ClanTerritory {
+  id           String    @id
+  name         String
+  nameMn       String    @map("name_mn")
+  regionCode   String    @map("region_code")
+  x            Float
+  y            Float
+  pointsPerDay Int       @map("points_per_day")
+  ownerClanId  String?   @map("owner_clan_id")
+  contestedBy  String?   @map("contested_by")
+  nextMatchAt  DateTime? @map("next_match_at")
+  ownerClan    Clan?     @relation(fields: [ownerClanId], references: [id], onDelete: SetNull)
+
+  @@map("clan_territories")
+}
+
+model ModerationAction {
+  id            String    @id
+  targetName    String    @map("target_name")
+  steamId64     String?   @map("steam_id64")
+  type          String
+  reason        String
+  durationLabel String    @map("duration_label")
+  issuedBy      String    @map("issued_by")
+  active        Boolean   @default(true)
+  createdAt     DateTime  @default(now()) @map("created_at")
+  expiresAt     DateTime? @map("expires_at")
+
+  @@map("moderation_actions")
+}
+
+model Report {
+  id            String   @id
+  reporterId    String   @map("reporter_id")
+  targetName    String   @map("target_name")
+  targetSteamId String?  @map("target_steam_id")
+  reason        String
+  details       String
+  status        String   @default("open")
+  createdAt     DateTime @default(now()) @map("created_at")
+  reporter      User     @relation(fields: [reporterId], references: [id], onDelete: Cascade)
+
+  @@map("reports")
+}
+
+model Appeal {
+  id           String   @id
+  userId       String   @map("user_id")
+  moderationId String?  @map("moderation_id")
+  statement    String
+  status       String   @default("pending")
+  reviewerNote String?  @map("reviewer_note")
+  createdAt    DateTime @default(now()) @map("created_at")
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("appeals")
+}
+
+model Ticket {
+  id        String   @id
+  userId    String   @map("user_id")
+  subject   String
+  category  String
+  status    String   @default("open")
+  priority  String   @default("normal")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("tickets")
+}
+
+model Reservation {
+  id             String   @id
+  userId         String   @map("user_id")
+  serverName     String   @map("server_name")
+  mode           String
+  map            String
+  maxPlayers     Int      @map("max_players")
+  region         String
+  accessPin      String   @map("access_pin")
+  status         String
+  connectAddress String?  @map("connect_address")
+  providerName   String   @map("provider_name")
+  startsAt       DateTime @map("starts_at")
+  endsAt         DateTime @map("ends_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("reservations")
+}
+
+model AuditLog {
+  id        String   @id
+  actorId   String?  @map("actor_id")
+  actorName String   @map("actor_name")
+  action    String
+  target    String
+  details   String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model IntegrationEvent {
+  eventId      String   @id @map("event_id")
+  sourceServer String   @map("source_server")
+  eventType    String   @map("event_type")
+  payloadHash  String   @map("payload_hash")
+  receivedAt   DateTime @map("received_at")
+
+  @@map("integration_events")
+}
+
+model SystemSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("system_settings")
+}
