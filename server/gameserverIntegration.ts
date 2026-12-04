@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { db, applyAtomicPointsTransaction } from './db.ts';
+import { applyAtomicPointsTransaction, execute, queryOne, withTransaction } from './db.ts';
 import { applyMatchResultElo, type MatchPlayerInput } from './elo.ts';
 import { publishRealtimeEvent } from './realtime.ts';
 import { broadcastTelemetry } from './sse.ts';
@@ -67,7 +67,7 @@ export function verifyGameServerSignature(
   return { valid: true };
 }
 
-export function handleGameServerEvent(req: Request, res: Response) {
+export async function handleGameServerEvent(req: Request, res: Response) {
   const rawBody = JSON.stringify(req.body);
   const sigCheck = verifyGameServerSignature(
     rawBody,
@@ -90,10 +90,10 @@ export function handleGameServerEvent(req: Request, res: Response) {
     return res.status(400).json({ error: 'Header eventId mismatch' });
   }
 
-  // Replay protection
-  const alreadyProcessed = db
-    .prepare('SELECT event_id FROM integration_events WHERE event_id = ?')
-    .get(event.eventId);
+  const alreadyProcessed = await queryOne(
+    'SELECT event_id FROM integration_events WHERE event_id = $1',
+    [event.eventId]
+  );
   if (alreadyProcessed) {
     return res.status(409).json({ error: 'Duplicate eventId rejected (replay protection)' });
   }
@@ -102,126 +102,134 @@ export function handleGameServerEvent(req: Request, res: Response) {
   const now = new Date().toISOString();
   const pendingRankUps: unknown[] = [];
 
-  const processTx = db.transaction(() => {
-    db.prepare(
-      `INSERT INTO integration_events (event_id, source_server, event_type, payload_hash, received_at)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run(event.eventId, event.serverId, event.type, payloadHash, now);
-
-    if (event.type === 'heartbeat') {
-      const playersOnline = Number(event.payload.playersOnline ?? 0);
-      const map = typeof event.payload.map === 'string' ? event.payload.map : undefined;
-      db.prepare(
-        `UPDATE servers
-         SET players_online = ?, map = COALESCE(?, map), status = 'online', last_checked_at = ?, query_error = NULL
-         WHERE id = ?`
-      ).run(playersOnline, map ?? null, now, event.serverId);
-
-      db.prepare(
-        `INSERT INTO server_snapshots (id, server_id, players_online, map, latency_ms, status, recorded_at)
-         VALUES (?, ?, ?, COALESCE(?, 'de_mirage'), 12, 'online', ?)`
-      ).run(crypto.randomUUID(), event.serverId, playersOnline, map ?? null, now);
-    }
-
-    if (event.type === 'player_session') {
-      const steamId64 = String(event.payload.steamId64 || '');
-      const minutes = Math.max(0, Math.min(240, Number(event.payload.minutesPlayed ?? 0)));
-      const user = db.prepare('SELECT id FROM users WHERE steam_id64 = ?').get(steamId64) as
-        | { id: string }
-        | undefined;
-      if (user && minutes >= 10) {
-        const reward = Math.floor(minutes / 10) * 5;
-        applyAtomicPointsTransaction({
-          userId: user.id,
-          amount: reward,
-          type: 'playtime_reward',
-          description: `Verified playtime reward (${minutes}m on ${event.serverId})`,
-          referenceId: `gs_${event.eventId}`,
-        });
-        db.prepare('UPDATE player_statistics SET playtime_hours = playtime_hours + ? WHERE user_id = ?').run(
-          minutes / 60,
-          user.id
-        );
-      }
-    }
-
-    if (event.type === 'match_result') {
-      const matchId = typeof event.payload.matchId === 'string' && event.payload.matchId.length >= 4
-        ? event.payload.matchId
-        : `m_${event.eventId}`;
-
-      const dupMatch = db.prepare('SELECT id FROM matches WHERE id = ?').get(matchId);
-      if (dupMatch) {
-        throw new Error('DUPLICATE_MATCH_ID');
-      }
-
-      const map = String(event.payload.map || 'de_mirage');
-      const mode = String(event.payload.mode || 'Competitive 5v5');
-      const scoreCt = Math.max(0, Number(event.payload.scoreCt ?? 0));
-      const scoreT = Math.max(0, Number(event.payload.scoreT ?? 0));
-      const mvpSteam = typeof event.payload.mvpSteamId64 === 'string' ? event.payload.mvpSteamId64 : null;
-      const mvpUser = mvpSteam
-        ? (db.prepare('SELECT id FROM users WHERE steam_id64 = ?').get(mvpSteam) as { id: string } | undefined)
-        : undefined;
-
-      db.prepare(
-        `INSERT INTO matches (id, server_id, season_id, map, mode, score_ct, score_t, status, mvp_user_id, started_at, ended_at)
-         VALUES (?, ?, 's1', ?, ?, ?, ?, 'completed', ?, ?, ?)`
-      ).run(matchId, event.serverId, map, mode, scoreCt, scoreT, mvpUser?.id ?? null, now, now);
-
-      const rawPlayers = Array.isArray(event.payload.players) ? event.payload.players : [];
-      const validatedPlayers: MatchPlayerInput[] = [];
-      for (const item of rawPlayers) {
-        const resPlayer = matchPlayerSchema.safeParse(item);
-        if (resPlayer.success) {
-          validatedPlayers.push(resPlayer.data);
-        }
-      }
-
-      if (validatedPlayers.length > 0 && mode.toLowerCase().includes('competitive')) {
-        const eloRes = applyMatchResultElo({
-          matchId,
-          scoreCt,
-          scoreT,
-          players: validatedPlayers,
-          reasonPrefix: `${mode} on ${map} (${scoreCt}:${scoreT})`,
-        });
-        pendingRankUps.push(...eloRes.rankUps);
-      }
-    }
-
-    if (event.type === 'live_event') {
-      const matchId = typeof event.payload.matchId === 'string' ? event.payload.matchId : null;
-      if (matchId) {
-        const roundNumber = Math.max(0, Number(event.payload.roundNumber ?? 0));
-        const kind = String(event.payload.eventType || 'round_update');
-        db.prepare(
-          `INSERT INTO live_match_events (id, match_id, round_number, event_type, payload_json, source_server, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
-        ).run(
-          `lme_${crypto.randomUUID().slice(0, 10)}`,
-          matchId,
-          roundNumber,
-          kind,
-          JSON.stringify(event.payload),
-          event.serverId,
-          now
-        );
-
-        if (typeof event.payload.scoreCt === 'number' && typeof event.payload.scoreT === 'number') {
-          db.prepare('UPDATE matches SET score_ct = ?, score_t = ? WHERE id = ?').run(
-            event.payload.scoreCt,
-            event.payload.scoreT,
-            matchId
-          );
-          db.prepare("UPDATE match_lobbies SET status = 'live', updated_at = ? WHERE match_id = ?").run(now, matchId);
-        }
-      }
-    }
-  });
-
   try {
-    processTx();
+    await withTransaction(async () => {
+      await execute(
+        `INSERT INTO integration_events (event_id, source_server, event_type, payload_hash, received_at)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [event.eventId, event.serverId, event.type, payloadHash, now]
+      );
+
+      if (event.type === 'heartbeat') {
+        const playersOnline = Number(event.payload.playersOnline ?? 0);
+        const map = typeof event.payload.map === 'string' ? event.payload.map : undefined;
+        await execute(
+          `UPDATE servers
+           SET players_online = $1, map = COALESCE($2, map), status = 'online', last_checked_at = $3, query_error = NULL
+           WHERE id = $4`,
+          [playersOnline, map ?? null, now, event.serverId]
+        );
+
+        await execute(
+          `INSERT INTO server_snapshots (id, server_id, players_online, map, latency_ms, status, recorded_at)
+           VALUES ($1, $2, $3, COALESCE($4, 'de_mirage'), 12, 'online', $5)`,
+          [crypto.randomUUID(), event.serverId, playersOnline, map ?? null, now]
+        );
+      }
+
+      if (event.type === 'player_session') {
+        const steamId64 = String(event.payload.steamId64 || '');
+        const minutes = Math.max(0, Math.min(240, Number(event.payload.minutesPlayed ?? 0)));
+        const user = await queryOne<{ id: string }>(
+          'SELECT id FROM users WHERE steam_id64 = $1',
+          [steamId64]
+        );
+        if (user && minutes >= 10) {
+          const reward = Math.floor(minutes / 10) * 5;
+          await applyAtomicPointsTransaction({
+            userId: user.id,
+            amount: reward,
+            type: 'playtime_reward',
+            description: `Verified playtime reward (${minutes}m on ${event.serverId})`,
+            referenceId: `gs_${event.eventId}`,
+          });
+          await execute(
+            'UPDATE player_statistics SET playtime_hours = playtime_hours + $1 WHERE user_id = $2',
+            [minutes / 60, user.id]
+          );
+        }
+      }
+
+      if (event.type === 'match_result') {
+        const matchId =
+          typeof event.payload.matchId === 'string' && event.payload.matchId.length >= 4
+            ? event.payload.matchId
+            : `m_${event.eventId}`;
+
+        const dupMatch = await queryOne('SELECT id FROM matches WHERE id = $1', [matchId]);
+        if (dupMatch) {
+          throw new Error('DUPLICATE_MATCH_ID');
+        }
+
+        const map = String(event.payload.map || 'de_mirage');
+        const mode = String(event.payload.mode || 'Competitive 5v5');
+        const scoreCt = Math.max(0, Number(event.payload.scoreCt ?? 0));
+        const scoreT = Math.max(0, Number(event.payload.scoreT ?? 0));
+        const mvpSteam = typeof event.payload.mvpSteamId64 === 'string' ? event.payload.mvpSteamId64 : null;
+        const mvpUser = mvpSteam
+          ? await queryOne<{ id: string }>('SELECT id FROM users WHERE steam_id64 = $1', [mvpSteam])
+          : undefined;
+
+        await execute(
+          `INSERT INTO matches (id, server_id, season_id, map, mode, score_ct, score_t, status, mvp_user_id, started_at, ended_at)
+           VALUES ($1, $2, 's1', $3, $4, $5, $6, 'completed', $7, $8, $9)`,
+          [matchId, event.serverId, map, mode, scoreCt, scoreT, mvpUser?.id ?? null, now, now]
+        );
+
+        const rawPlayers = Array.isArray(event.payload.players) ? event.payload.players : [];
+        const validatedPlayers: MatchPlayerInput[] = [];
+        for (const item of rawPlayers) {
+          const resPlayer = matchPlayerSchema.safeParse(item);
+          if (resPlayer.success) {
+            validatedPlayers.push(resPlayer.data);
+          }
+        }
+
+        if (validatedPlayers.length > 0 && mode.toLowerCase().includes('competitive')) {
+          const eloRes = await applyMatchResultElo({
+            matchId,
+            scoreCt,
+            scoreT,
+            players: validatedPlayers,
+            reasonPrefix: `${mode} on ${map} (${scoreCt}:${scoreT})`,
+          });
+          pendingRankUps.push(...eloRes.rankUps);
+        }
+      }
+
+      if (event.type === 'live_event') {
+        const matchId = typeof event.payload.matchId === 'string' ? event.payload.matchId : null;
+        if (matchId) {
+          const roundNumber = Math.max(0, Number(event.payload.roundNumber ?? 0));
+          const kind = String(event.payload.eventType || 'round_update');
+          await execute(
+            `INSERT INTO live_match_events (id, match_id, round_number, event_type, payload_json, source_server, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+            [
+              `lme_${crypto.randomUUID().slice(0, 10)}`,
+              matchId,
+              roundNumber,
+              kind,
+              JSON.stringify(event.payload),
+              event.serverId,
+              now,
+            ]
+          );
+
+          if (typeof event.payload.scoreCt === 'number' && typeof event.payload.scoreT === 'number') {
+            await execute('UPDATE matches SET score_ct = $1, score_t = $2 WHERE id = $3', [
+              event.payload.scoreCt,
+              event.payload.scoreT,
+              matchId,
+            ]);
+            await execute("UPDATE match_lobbies SET status = 'live', updated_at = $1 WHERE match_id = $2", [
+              now,
+              matchId,
+            ]);
+          }
+        }
+      }
+    });
   } catch (err) {
     if ((err as Error).message === 'DUPLICATE_MATCH_ID') {
       return res.status(409).json({ error: 'Duplicate matchId rejected' });
@@ -233,11 +241,12 @@ export function handleGameServerEvent(req: Request, res: Response) {
     broadcastTelemetry('rank_up', ru);
   }
   if (event.type === 'live_event' && typeof event.payload.matchId === 'string') {
-    const lobbyRow = db
-      .prepare('SELECT id FROM match_lobbies WHERE match_id = ?')
-      .get(event.payload.matchId) as { id: string } | undefined;
+    const lobbyRow = await queryOne<{ id: string }>(
+      'SELECT id FROM match_lobbies WHERE match_id = $1',
+      [event.payload.matchId]
+    );
     if (lobbyRow) {
-      publishRealtimeEvent(`match:${lobbyRow.id}`, 'match_live_event', {
+      await publishRealtimeEvent(`match:${lobbyRow.id}`, 'match_live_event', {
         lobbyId: lobbyRow.id,
         matchId: event.payload.matchId,
         payload: event.payload,

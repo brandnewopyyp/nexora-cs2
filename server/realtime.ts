@@ -2,7 +2,7 @@ import type http from 'node:http';
 import crypto from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 import { authenticateToken } from './auth.ts';
-import { db } from './db.ts';
+import { execute, queryAll, queryOne } from './db.ts';
 import { broadcastTelemetry } from './sse.ts';
 
 interface SocketMeta {
@@ -37,15 +37,15 @@ function parseCookieHeader(cookieHeader: string | undefined): Record<string, str
   return out;
 }
 
-function canUserSubscribeScope(userId: string | null, scope: string): boolean {
+async function canUserSubscribeScope(userId: string | null, scope: string): Promise<boolean> {
   if (scope === 'global' || scope.startsWith('tournament:')) return true;
   if (!userId) {
-    // Guests may subscribe to public community channels only
     if (scope.startsWith('channel:')) {
       const chId = scope.slice('channel:'.length);
-      const ch = db
-        .prepare("SELECT category, is_private FROM chat_channels WHERE id = ?")
-        .get(chId) as { category: string; is_private: number } | undefined;
+      const ch = await queryOne<{ category: string; is_private: number }>(
+        'SELECT category, is_private FROM chat_channels WHERE id = $1',
+        [chId]
+      );
       return Boolean(ch && ch.category === 'community' && ch.is_private === 0);
     }
     return false;
@@ -56,15 +56,17 @@ function canUserSubscribeScope(userId: string | null, scope: string): boolean {
 
   if (scope.startsWith('channel:')) {
     const chId = scope.slice('channel:'.length);
-    const ch = db
-      .prepare('SELECT category, scope_id, is_private FROM chat_channels WHERE id = ?')
-      .get(chId) as { category: string; scope_id: string | null; is_private: number } | undefined;
+    const ch = await queryOne<{ category: string; scope_id: string | null; is_private: number }>(
+      'SELECT category, scope_id, is_private FROM chat_channels WHERE id = $1',
+      [chId]
+    );
     if (!ch) return false;
     if (ch.category === 'community' && ch.is_private === 0) return true;
     if (ch.category === 'clan' && ch.scope_id) {
-      const mem = db
-        .prepare('SELECT role FROM clan_members WHERE clan_id = ? AND user_id = ?')
-        .get(ch.scope_id, userId) as { role: string } | undefined;
+      const mem = await queryOne<{ role: string }>(
+        'SELECT role FROM clan_members WHERE clan_id = $1 AND user_id = $2',
+        [ch.scope_id, userId]
+      );
       if (!mem) return false;
       if (chId.startsWith('ch_clan_off_') && mem.role === 'Member') return false;
       return true;
@@ -74,46 +76,50 @@ function canUserSubscribeScope(userId: string | null, scope: string): boolean {
 
   if (scope.startsWith('dm:')) {
     const convId = scope.slice('dm:'.length);
-    const mem = db
-      .prepare('SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
-      .get(convId, userId);
+    const mem = await queryOne(
+      'SELECT 1 as ok FROM conversation_members WHERE conversation_id = $1 AND user_id = $2',
+      [convId, userId]
+    );
     return Boolean(mem);
   }
 
   if (scope.startsWith('clan:')) {
     const clanId = scope.slice('clan:'.length);
-    const mem = db
-      .prepare('SELECT 1 FROM clan_members WHERE clan_id = ? AND user_id = ?')
-      .get(clanId, userId);
+    const mem = await queryOne(
+      'SELECT 1 as ok FROM clan_members WHERE clan_id = $1 AND user_id = $2',
+      [clanId, userId]
+    );
     return Boolean(mem);
   }
 
   if (scope.startsWith('party:')) {
     const partyId = scope.slice('party:'.length);
-    const mem = db
-      .prepare('SELECT 1 FROM party_members WHERE party_id = ? AND user_id = ?')
-      .get(partyId, userId);
+    const mem = await queryOne(
+      'SELECT 1 as ok FROM party_members WHERE party_id = $1 AND user_id = $2',
+      [partyId, userId]
+    );
     return Boolean(mem);
   }
 
   if (scope.startsWith('match:')) {
     const lobbyOrMatchId = scope.slice('match:'.length);
-    const inLobby = db
-      .prepare('SELECT 1 FROM match_lobby_players WHERE lobby_id = ? AND user_id = ?')
-      .get(lobbyOrMatchId, userId);
+    const inLobby = await queryOne(
+      'SELECT 1 as ok FROM match_lobby_players WHERE lobby_id = $1 AND user_id = $2',
+      [lobbyOrMatchId, userId]
+    );
     if (inLobby) return true;
-    // Public spectators can watch live match scoreboard scope if lobby exists
-    const pubLobby = db
-      .prepare("SELECT 1 FROM match_lobbies WHERE (id = ? OR match_id = ?) AND status IN ('live', 'completed')")
-      .get(lobbyOrMatchId, lobbyOrMatchId);
+    const pubLobby = await queryOne(
+      "SELECT 1 as ok FROM match_lobbies WHERE (id = $1 OR match_id = $2) AND status IN ('live', 'completed')",
+      [lobbyOrMatchId, lobbyOrMatchId]
+    );
     return Boolean(pubLobby);
   }
 
   return false;
 }
 
-function addScopeSubscription(meta: SocketMeta, scope: string) {
-  if (!canUserSubscribeScope(meta.userId, scope)) return false;
+async function addScopeSubscription(meta: SocketMeta, scope: string): Promise<boolean> {
+  if (!(await canUserSubscribeScope(meta.userId, scope))) return false;
   if (meta.scopes.size >= 40) return false;
   meta.scopes.add(scope);
   let set = scopeSockets.get(scope);
@@ -136,7 +142,7 @@ function removeAllSubscriptions(meta: SocketMeta) {
   meta.scopes.clear();
 }
 
-export function setUserPresence(
+export async function setUserPresence(
   userId: string,
   patch: {
     status?: 'online' | 'away' | 'busy' | 'in_lobby' | 'in_match' | 'invisible' | 'offline';
@@ -146,11 +152,12 @@ export function setUserPresence(
     matchId?: string | null;
     serverId?: string | null;
   }
-) {
+): Promise<void> {
   const now = new Date().toISOString();
-  const existing = db
-    .prepare('SELECT * FROM user_presence WHERE user_id = ?')
-    .get(userId) as Record<string, unknown> | undefined;
+  const existing = await queryOne<Record<string, unknown>>(
+    'SELECT * FROM user_presence WHERE user_id = $1',
+    [userId]
+  );
 
   const manualStatus = patch.manualStatus ?? String(existing?.manual_status ?? 'auto');
   let effectiveStatus = patch.status ?? String(existing?.status ?? 'online');
@@ -158,34 +165,35 @@ export function setUserPresence(
   else if (manualStatus === 'away' && !patch.lobbyId && !patch.matchId) effectiveStatus = 'away';
   else if (manualStatus === 'busy' && !patch.lobbyId && !patch.matchId) effectiveStatus = 'busy';
 
-  db.prepare(
+  await execute(
     `INSERT INTO user_presence (user_id, status, manual_status, activity_text, lobby_id, match_id, server_id, last_heartbeat_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
      ON CONFLICT(user_id) DO UPDATE SET
-       status = excluded.status,
-       manual_status = excluded.manual_status,
-       activity_text = excluded.activity_text,
-       lobby_id = excluded.lobby_id,
-       match_id = excluded.match_id,
-       server_id = excluded.server_id,
-       last_heartbeat_at = excluded.last_heartbeat_at,
-       updated_at = excluded.updated_at`
-  ).run(
-    userId,
-    effectiveStatus,
-    manualStatus,
-    patch.activityText ?? String(existing?.activity_text ?? ''),
-    patch.lobbyId !== undefined ? patch.lobbyId : (existing?.lobby_id ? String(existing.lobby_id) : null),
-    patch.matchId !== undefined ? patch.matchId : (existing?.match_id ? String(existing.match_id) : null),
-    patch.serverId !== undefined ? patch.serverId : (existing?.server_id ? String(existing.server_id) : null),
-    now,
-    now
+       status = EXCLUDED.status,
+       manual_status = EXCLUDED.manual_status,
+       activity_text = EXCLUDED.activity_text,
+       lobby_id = EXCLUDED.lobby_id,
+       match_id = EXCLUDED.match_id,
+       server_id = EXCLUDED.server_id,
+       last_heartbeat_at = EXCLUDED.last_heartbeat_at,
+       updated_at = EXCLUDED.updated_at`,
+    [
+      userId,
+      effectiveStatus,
+      manualStatus,
+      patch.activityText ?? String(existing?.activity_text ?? ''),
+      patch.lobbyId !== undefined ? patch.lobbyId : (existing?.lobby_id ? String(existing.lobby_id) : null),
+      patch.matchId !== undefined ? patch.matchId : (existing?.match_id ? String(existing.match_id) : null),
+      patch.serverId !== undefined ? patch.serverId : (existing?.server_id ? String(existing.server_id) : null),
+      now,
+      now,
+    ]
   );
 
-  db.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').run(now, userId);
+  await execute('UPDATE users SET last_seen_at = $1 WHERE id = $2', [now, userId]);
 
   const visibleStatus = effectiveStatus === 'invisible' ? 'offline' : effectiveStatus;
-  publishRealtimeEvent('global', 'presence_update', {
+  await publishRealtimeEvent('global', 'presence_update', {
     userId,
     status: visibleStatus,
     activityText: patch.activityText ?? String(existing?.activity_text ?? ''),
@@ -193,19 +201,21 @@ export function setUserPresence(
   });
 }
 
-export function getEffectiveUserPresence(userId: string, viewerId?: string | null): {
+export async function getEffectiveUserPresence(
+  userId: string,
+  viewerId?: string | null
+): Promise<{
   status: string;
   activityText: string;
   lastHeartbeatAt: string | null;
-} {
-  const row = db
-    .prepare(
-      `SELECT up.*, u.presence_privacy, u.last_seen_at
-       FROM users u
-       LEFT JOIN user_presence up ON up.user_id = u.id
-       WHERE u.id = ?`
-    )
-    .get(userId) as Record<string, unknown> | undefined;
+}> {
+  const row = await queryOne<Record<string, unknown>>(
+    `SELECT up.*, u.presence_privacy, u.last_seen_at
+     FROM users u
+     LEFT JOIN user_presence up ON up.user_id = u.id
+     WHERE u.id = $1`,
+    [userId]
+  );
 
   if (!row) return { status: 'offline', activityText: '', lastHeartbeatAt: null };
   const isSelf = viewerId === userId;
@@ -214,9 +224,10 @@ export function getEffectiveUserPresence(userId: string, viewerId?: string | nul
     return { status: 'offline', activityText: '', lastHeartbeatAt: null };
   }
   if (!isSelf && privacy === 'friends' && viewerId) {
-    const fr = db
-      .prepare("SELECT 1 FROM friends WHERE user_id = ? AND friend_id = ? AND status = 'accepted'")
-      .get(userId, viewerId);
+    const fr = await queryOne(
+      "SELECT 1 as ok FROM friends WHERE user_id = $1 AND friend_id = $2 AND status = 'accepted'",
+      [userId, viewerId]
+    );
     if (!fr) return { status: 'offline', activityText: '', lastHeartbeatAt: null };
   }
 
@@ -239,20 +250,19 @@ export function getEffectiveUserPresence(userId: string, viewerId?: string | nul
   };
 }
 
-export function publishRealtimeEvent(scope: string, eventType: string, payload: unknown): number {
+export async function publishRealtimeEvent(scope: string, eventType: string, payload: unknown): Promise<number> {
   const now = new Date().toISOString();
   const payloadJson = JSON.stringify(payload ?? {});
-  const info = db
-    .prepare(
-      `INSERT INTO realtime_events (scope, event_type, payload_json, created_at)
-       VALUES (?, ?, ?, ?)`
-    )
-    .run(scope, eventType, payloadJson, now);
-  const seq = Number(info.lastInsertRowid);
+  const inserted = await queryOne<{ seq: number }>(
+    `INSERT INTO realtime_events (scope, event_type, payload_json, created_at)
+     VALUES ($1, $2, $3, $4)
+     RETURNING seq`,
+    [scope, eventType, payloadJson, now]
+  );
+  const seq = Number(inserted?.seq ?? 0);
 
-  // Prune old replay log periodically to keep SQLite compact
-  if (seq % 200 === 0) {
-    db.prepare('DELETE FROM realtime_events WHERE seq < ?').run(seq - 2500);
+  if (seq > 0 && seq % 200 === 0) {
+    await execute('DELETE FROM realtime_events WHERE seq < $1', [seq - 2500]);
   }
 
   const frame = JSON.stringify({
@@ -300,7 +310,7 @@ export function publishRealtimeEvent(scope: string, eventType: string, payload: 
   return seq;
 }
 
-export function emitNotificationToUser(params: {
+export async function emitNotificationToUser(params: {
   userId: string;
   title: string;
   body: string;
@@ -310,28 +320,29 @@ export function emitNotificationToUser(params: {
   actorName?: string | null;
   actorAvatar?: string | null;
   meta?: Record<string, unknown>;
-}) {
+}): Promise<string> {
   const id = `ntf_${crypto.randomUUID().slice(0, 12)}`;
   const now = new Date().toISOString();
   const metaJson = JSON.stringify(params.meta ?? {});
-  db.prepare(
+  await execute(
     `INSERT INTO notifications (id, user_id, title, body, category, read, action_url, actor_id, actor_name, actor_avatar, meta_json, created_at)
-     VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    id,
-    params.userId,
-    params.title,
-    params.body,
-    params.category,
-    params.actionUrl ?? null,
-    params.actorId ?? null,
-    params.actorName ?? null,
-    params.actorAvatar ?? null,
-    metaJson,
-    now
+     VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9, $10, $11)`,
+    [
+      id,
+      params.userId,
+      params.title,
+      params.body,
+      params.category,
+      params.actionUrl ?? null,
+      params.actorId ?? null,
+      params.actorName ?? null,
+      params.actorAvatar ?? null,
+      metaJson,
+      now,
+    ]
   );
 
-  publishRealtimeEvent(`user:${params.userId}`, 'notification', {
+  await publishRealtimeEvent(`user:${params.userId}`, 'notification', {
     id,
     userId: params.userId,
     title: params.title,
@@ -371,7 +382,6 @@ export function attachRealtimeWebSocket(server: http.Server) {
   server.on('upgrade', (request, socket, head) => {
     const reqUrl = new URL(request.url || '/', 'http://localhost');
     if (reqUrl.pathname !== '/ws') {
-      // Allow other handlers (or close cleanly if unhandled)
       return;
     }
 
@@ -385,13 +395,12 @@ export function attachRealtimeWebSocket(server: http.Server) {
     const cookies = parseCookieHeader(request.headers.cookie);
     const queryToken = reqUrl.searchParams.get('token');
     const cookieToken = cookies.nexora_session;
-    const authUser = authenticateToken(queryToken || cookieToken);
 
     const meta: SocketMeta = {
       ws,
       connectionId: crypto.randomUUID(),
-      userId: authUser?.id ?? null,
-      displayName: authUser?.displayName ?? null,
+      userId: null,
+      displayName: null,
       scopes: new Set(),
       isAlive: true,
       rateTokens: 30,
@@ -400,182 +409,198 @@ export function attachRealtimeWebSocket(server: http.Server) {
     };
 
     sockets.add(meta);
-    if (meta.userId) {
-      let set = userSockets.get(meta.userId);
-      if (!set) {
-        set = new Set();
-        userSockets.set(meta.userId, set);
-      }
-      set.add(meta);
-      addScopeSubscription(meta, `user:${meta.userId}`);
-      setUserPresence(meta.userId, { status: 'online' });
-    }
-    addScopeSubscription(meta, 'global');
 
-    const latestRow = db.prepare('SELECT COALESCE(MAX(seq), 0) as max_seq FROM realtime_events').get() as {
-      max_seq: number;
-    };
-    ws.send(
-      JSON.stringify({
-        type: 'hello',
-        connectionId: meta.connectionId,
-        authenticated: Boolean(meta.userId),
-        userId: meta.userId,
-        latestSeq: latestRow.max_seq,
-        serverTime: new Date().toISOString(),
-      })
-    );
+    const initPromise = (async () => {
+      const authUser = await authenticateToken(queryToken || cookieToken);
+      if (authUser) {
+        meta.userId = authUser.id;
+        meta.displayName = authUser.displayName;
+        let set = userSockets.get(meta.userId);
+        if (!set) {
+          set = new Set();
+          userSockets.set(meta.userId, set);
+        }
+        set.add(meta);
+        await addScopeSubscription(meta, `user:${meta.userId}`);
+        await setUserPresence(meta.userId, { status: 'online' });
+      }
+      await addScopeSubscription(meta, 'global');
+
+      const latestRow = await queryOne<{ max_seq: number }>(
+        'SELECT COALESCE(MAX(seq), 0)::int as max_seq FROM realtime_events'
+      );
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'hello',
+            connectionId: meta.connectionId,
+            authenticated: Boolean(meta.userId),
+            userId: meta.userId,
+            latestSeq: latestRow?.max_seq ?? 0,
+            serverTime: new Date().toISOString(),
+          })
+        );
+      }
+    })().catch((err) => {
+      console.error('[WS init error]', err);
+    });
 
     ws.on('pong', () => {
       meta.isAlive = true;
       if (meta.userId) {
-        db.prepare('UPDATE user_presence SET last_heartbeat_at = ? WHERE user_id = ?').run(
+        void execute('UPDATE user_presence SET last_heartbeat_at = $1 WHERE user_id = $2', [
           new Date().toISOString(),
-          meta.userId
-        );
+          meta.userId,
+        ]).catch(() => undefined);
       }
     });
 
     ws.on('message', (raw) => {
-      const nowMs = Date.now();
-      if (nowMs - meta.lastRateReset > 10_000) {
-        meta.rateTokens = 30;
-        meta.lastRateReset = nowMs;
-      }
-      if (meta.rateTokens <= 0) {
-        ws.send(JSON.stringify({ type: 'error', code: 'RATE_LIMITED', error: 'WebSocket message rate limit exceeded' }));
-        return;
-      }
-      meta.rateTokens -= 1;
-
-      let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(String(raw)) as Record<string, unknown>;
-      } catch {
-        return;
-      }
-
-      const kind = String(msg.type || '');
-      const ackId = typeof msg.ackId === 'string' ? msg.ackId : undefined;
-
-      if (kind === 'ping') {
-        meta.isAlive = true;
-        if (meta.userId) {
-          db.prepare('UPDATE user_presence SET last_heartbeat_at = ? WHERE user_id = ?').run(
-            new Date().toISOString(),
-            meta.userId
-          );
+      void (async () => {
+        await initPromise;
+        const nowMs = Date.now();
+        if (nowMs - meta.lastRateReset > 10_000) {
+          meta.rateTokens = 30;
+          meta.lastRateReset = nowMs;
         }
-        ws.send(JSON.stringify({ type: 'pong', ackId, serverTime: new Date().toISOString() }));
-        return;
-      }
+        if (meta.rateTokens <= 0) {
+          ws.send(JSON.stringify({ type: 'error', code: 'RATE_LIMITED', error: 'WebSocket message rate limit exceeded' }));
+          return;
+        }
+        meta.rateTokens -= 1;
 
-      if (kind === 'auth' && typeof msg.token === 'string') {
-        const nextUser = authenticateToken(msg.token);
-        if (nextUser) {
-          if (meta.userId && meta.userId !== nextUser.id) {
-            userSockets.get(meta.userId)?.delete(meta);
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(String(raw)) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+
+        const kind = String(msg.type || '');
+        const ackId = typeof msg.ackId === 'string' ? msg.ackId : undefined;
+
+        if (kind === 'ping') {
+          meta.isAlive = true;
+          if (meta.userId) {
+            await execute('UPDATE user_presence SET last_heartbeat_at = $1 WHERE user_id = $2', [
+              new Date().toISOString(),
+              meta.userId,
+            ]);
           }
-          meta.userId = nextUser.id;
-          meta.displayName = nextUser.displayName;
-          let set = userSockets.get(nextUser.id);
-          if (!set) {
-            set = new Set();
-            userSockets.set(nextUser.id, set);
+          ws.send(JSON.stringify({ type: 'pong', ackId, serverTime: new Date().toISOString() }));
+          return;
+        }
+
+        if (kind === 'auth' && typeof msg.token === 'string') {
+          const nextUser = await authenticateToken(msg.token);
+          if (nextUser) {
+            if (meta.userId && meta.userId !== nextUser.id) {
+              userSockets.get(meta.userId)?.delete(meta);
+            }
+            meta.userId = nextUser.id;
+            meta.displayName = nextUser.displayName;
+            let set = userSockets.get(nextUser.id);
+            if (!set) {
+              set = new Set();
+              userSockets.set(nextUser.id, set);
+            }
+            set.add(meta);
+            await addScopeSubscription(meta, `user:${nextUser.id}`);
+            await setUserPresence(nextUser.id, { status: 'online' });
+            ws.send(JSON.stringify({ type: 'auth_ok', ackId, userId: nextUser.id }));
+          } else {
+            ws.send(JSON.stringify({ type: 'auth_error', ackId, error: 'Invalid token' }));
           }
-          set.add(meta);
-          addScopeSubscription(meta, `user:${nextUser.id}`);
-          setUserPresence(nextUser.id, { status: 'online' });
-          ws.send(JSON.stringify({ type: 'auth_ok', ackId, userId: nextUser.id }));
-        } else {
-          ws.send(JSON.stringify({ type: 'auth_error', ackId, error: 'Invalid token' }));
+          return;
         }
-        return;
-      }
 
-      if (kind === 'subscribe' && Array.isArray(msg.scopes)) {
-        const granted: string[] = [];
-        for (const s of msg.scopes.slice(0, 20)) {
-          if (typeof s === 'string' && addScopeSubscription(meta, s)) {
-            granted.push(s);
+        if (kind === 'subscribe' && Array.isArray(msg.scopes)) {
+          const granted: string[] = [];
+          for (const s of msg.scopes.slice(0, 20)) {
+            if (typeof s === 'string' && (await addScopeSubscription(meta, s))) {
+              granted.push(s);
+            }
           }
+          ws.send(JSON.stringify({ type: 'subscribed', ackId, scopes: granted }));
+          return;
         }
-        ws.send(JSON.stringify({ type: 'subscribed', ackId, scopes: granted }));
-        return;
-      }
 
-      if (kind === 'unsubscribe' && Array.isArray(msg.scopes)) {
-        for (const s of msg.scopes) {
-          if (typeof s === 'string' && s !== 'global' && s !== `user:${meta.userId}`) {
-            meta.scopes.delete(s);
-            scopeSockets.get(s)?.delete(meta);
+        if (kind === 'unsubscribe' && Array.isArray(msg.scopes)) {
+          for (const s of msg.scopes) {
+            if (typeof s === 'string' && s !== 'global' && s !== `user:${meta.userId}`) {
+              meta.scopes.delete(s);
+              scopeSockets.get(s)?.delete(meta);
+            }
           }
+          ws.send(JSON.stringify({ type: 'unsubscribed', ackId }));
+          return;
         }
-        ws.send(JSON.stringify({ type: 'unsubscribed', ackId }));
-        return;
-      }
 
-      if (kind === 'typing' && meta.userId && typeof msg.scope === 'string') {
-        if (meta.scopes.has(msg.scope)) {
-          publishRealtimeEvent(msg.scope, 'typing', {
-            scope: msg.scope,
-            userId: meta.userId,
-            displayName: meta.displayName,
-            isTyping: Boolean(msg.isTyping ?? true),
-          });
+        if (kind === 'typing' && meta.userId && typeof msg.scope === 'string') {
+          if (meta.scopes.has(msg.scope)) {
+            await publishRealtimeEvent(msg.scope, 'typing', {
+              scope: msg.scope,
+              userId: meta.userId,
+              displayName: meta.displayName,
+              isTyping: Boolean(msg.isTyping ?? true),
+            });
+          }
+          return;
         }
-        return;
-      }
 
-      if (kind === 'replay' && typeof msg.sinceSeq === 'number') {
-        const sinceSeq = Math.max(0, Math.floor(msg.sinceSeq));
-        const allowedScopes = Array.from(meta.scopes);
-        if (allowedScopes.length === 0) return;
-        const placeholders = allowedScopes.map(() => '?').join(',');
-        const events = db
-          .prepare(
+        if (kind === 'replay' && typeof msg.sinceSeq === 'number') {
+          const sinceSeq = Math.max(0, Math.floor(msg.sinceSeq));
+          const allowedScopes = Array.from(meta.scopes);
+          if (allowedScopes.length === 0) return;
+          const events = await queryAll<{
+            seq: number;
+            scope: string;
+            event_type: string;
+            payload_json: string;
+            created_at: string;
+          }>(
             `SELECT seq, scope, event_type, payload_json, created_at
              FROM realtime_events
-             WHERE seq > ? AND scope IN (${placeholders})
-             ORDER BY seq ASC LIMIT 100`
-          )
-          .all(sinceSeq, ...allowedScopes) as Array<{
-          seq: number;
-          scope: string;
-          event_type: string;
-          payload_json: string;
-          created_at: string;
-        }>;
-        for (const ev of events) {
-          ws.send(
-            JSON.stringify({
-              type: 'event',
-              seq: ev.seq,
-              scope: ev.scope,
-              eventType: ev.event_type,
-              payload: JSON.parse(ev.payload_json || '{}'),
-              timestamp: ev.created_at,
-              replayed: true,
-            })
+             WHERE seq > $1 AND scope = ANY($2::text[])
+             ORDER BY seq ASC LIMIT 100`,
+            [sinceSeq, allowedScopes]
           );
+          for (const ev of events) {
+            ws.send(
+              JSON.stringify({
+                type: 'event',
+                seq: ev.seq,
+                scope: ev.scope,
+                eventType: ev.event_type,
+                payload: JSON.parse(ev.payload_json || '{}'),
+                timestamp: ev.created_at,
+                replayed: true,
+              })
+            );
+          }
+          ws.send(JSON.stringify({ type: 'replay_done', ackId, count: events.length }));
         }
-        ws.send(JSON.stringify({ type: 'replay_done', ackId, count: events.length }));
-      }
+      })().catch((err) => {
+        console.error('[WS message error]', err);
+      });
     });
 
     ws.on('close', () => {
-      sockets.delete(meta);
-      removeAllSubscriptions(meta);
-      if (meta.userId) {
-        const set = userSockets.get(meta.userId);
-        if (set) {
-          set.delete(meta);
-          if (set.size === 0) {
-            userSockets.delete(meta.userId);
-            setUserPresence(meta.userId, { status: 'offline' });
+      void (async () => {
+        await initPromise;
+        sockets.delete(meta);
+        removeAllSubscriptions(meta);
+        if (meta.userId) {
+          const set = userSockets.get(meta.userId);
+          if (set) {
+            set.delete(meta);
+            if (set.size === 0) {
+              userSockets.delete(meta.userId);
+              await setUserPresence(meta.userId, { status: 'offline' });
+            }
           }
         }
-      }
+      })().catch(() => undefined);
     });
   });
 
@@ -595,12 +620,13 @@ export function attachRealtimeWebSocket(server: http.Server) {
   }, 25000);
 }
 
-export function getRealtimeHealthStats() {
+export async function getRealtimeHealthStats() {
   const uniqueUsersOnline = new Set<string>();
   for (const [uid, set] of userSockets.entries()) {
     if (set.size > 0) uniqueUsersOnline.add(uid);
   }
-  const latestSeq = (db.prepare('SELECT COALESCE(MAX(seq), 0) as s FROM realtime_events').get() as { s: number }).s;
+  const latestSeq =
+    (await queryOne<{ s: number }>('SELECT COALESCE(MAX(seq), 0)::int as s FROM realtime_events'))?.s ?? 0;
   return {
     activeWebSockets: sockets.size,
     authenticatedUsersConnected: uniqueUsersOnline.size,

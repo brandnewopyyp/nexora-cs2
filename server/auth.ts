@@ -1,15 +1,39 @@
 import crypto from 'node:crypto';
 import type { CookieOptions, NextFunction, Request, Response } from 'express';
-import { db } from './db.ts';
+import { execute, queryAll, queryOne } from './db.ts';
 import { getAllRanks, resolveRankForElo } from './elo.ts';
+import { asyncHandler } from './http.ts';
 import type { RolePermission, StaffRole, UserCustomRole, UserProfile } from '../src/types/nexora.ts';
 
-const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+let cachedDbSessionSecret: string | null = null;
+let sessionSecretPromise: Promise<string> | null = null;
 
-function getSessionSecret(): string {
-  return process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-    ? process.env.SESSION_SECRET
-    : EPHEMERAL_SESSION_SECRET;
+async function getSessionSecret(): Promise<string> {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
+    return process.env.SESSION_SECRET;
+  }
+  if (cachedDbSessionSecret) return cachedDbSessionSecret;
+  if (!sessionSecretPromise) {
+    sessionSecretPromise = (async () => {
+      const generated = crypto.randomBytes(32).toString('hex');
+      await execute(
+        `INSERT INTO system_settings (key, value, updated_at)
+         VALUES ('session_secret', $1, $2)
+         ON CONFLICT (key) DO NOTHING`,
+        [generated, new Date().toISOString()]
+      );
+      const row = await queryOne<{ value: string }>(
+        `SELECT value FROM system_settings WHERE key = 'session_secret'`
+      );
+      const resolved = row?.value || generated;
+      cachedDbSessionSecret = resolved;
+      return resolved;
+    })().catch((err) => {
+      sessionSecretPromise = null;
+      throw err;
+    });
+  }
+  return sessionSecretPromise;
 }
 
 const ROLE_HIERARCHY: Record<StaffRole, number> = {
@@ -67,22 +91,21 @@ const DEFAULT_ROLE_PERMISSIONS: Record<StaffRole, RolePermission[]> = {
   ],
 };
 
-export function getUserCustomRoles(userId: string): {
+export async function getUserCustomRoles(userId: string): Promise<{
   roles: UserCustomRole[];
   staffPermissions: RolePermission[];
-} {
+}> {
   const nowIso = new Date().toISOString();
-  const rows = db
-    .prepare(
-      `SELECT cr.id, cr.name, cr.name_mn, cr.slug, cr.color, cr.gradient_to, cr.animated_gradient,
-              cr.icon_key, cr.custom_icon_url, cr.priority, cr.permissions_json, cr.is_staff, ur.expires_at
-       FROM user_roles ur
-       JOIN custom_roles cr ON cr.id = ur.role_id
-       WHERE ur.user_id = ?
-         AND (ur.expires_at IS NULL OR ur.expires_at > ?)
-       ORDER BY cr.priority DESC, cr.name ASC`
-    )
-    .all(userId, nowIso) as Array<Record<string, unknown>>;
+  const rows = await queryAll<Record<string, unknown>>(
+    `SELECT cr.id, cr.name, cr.name_mn, cr.slug, cr.color, cr.gradient_to, cr.animated_gradient,
+            cr.icon_key, cr.custom_icon_url, cr.priority, cr.permissions_json, cr.is_staff, ur.expires_at
+     FROM user_roles ur
+     JOIN custom_roles cr ON cr.id = ur.role_id
+     WHERE ur.user_id = $1
+       AND (ur.expires_at IS NULL OR ur.expires_at > $2)
+     ORDER BY cr.priority DESC, cr.name ASC`,
+    [userId, nowIso]
+  );
 
   const permSet = new Set<RolePermission>();
   const roles: UserCustomRole[] = rows.map((r) => {
@@ -115,9 +138,9 @@ export function getUserCustomRoles(userId: string): {
   return { roles, staffPermissions: Array.from(permSet) };
 }
 
-export function getEffectivePermissions(userId: string, primaryRole: StaffRole): RolePermission[] {
+export async function getEffectivePermissions(userId: string, primaryRole: StaffRole): Promise<RolePermission[]> {
   const set = new Set<RolePermission>(DEFAULT_ROLE_PERMISSIONS[primaryRole] ?? []);
-  const { staffPermissions } = getUserCustomRoles(userId);
+  const { staffPermissions } = await getUserCustomRoles(userId);
   for (const p of staffPermissions) set.add(p);
   return Array.from(set);
 }
@@ -131,18 +154,25 @@ export function getAppBaseUrl(req: Request): string {
   return `${proto}://${host}`;
 }
 
-function hashToken(token: string): string {
-  return crypto.createHmac('sha256', getSessionSecret()).update(token).digest('hex');
+async function hashToken(token: string): Promise<string> {
+  const secret = await getSessionSecret();
+  return crypto.createHmac('sha256', secret).update(token).digest('hex');
 }
 
-export function createSessionForUser(userId: string): string {
+export async function createSessionForUser(userId: string): Promise<string> {
   const rawToken = crypto.randomBytes(32).toString('hex');
-  const tokenHash = hashToken(rawToken);
+  const tokenHash = await hashToken(rawToken);
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-  db.prepare(
-    `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`
-  ).run(crypto.randomUUID(), userId, tokenHash, expiresAt, new Date().toISOString());
+  await execute(
+    `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at) VALUES ($1, $2, $3, $4, $5)`,
+    [crypto.randomUUID(), userId, tokenHash, expiresAt, new Date().toISOString()]
+  );
   return rawToken;
+}
+
+export async function revokeSessionToken(rawToken: string | null | undefined): Promise<void> {
+  if (!rawToken) return;
+  await execute('DELETE FROM sessions WHERE token_hash = $1', [await hashToken(rawToken)]);
 }
 
 type PartitionedCookieOptions = CookieOptions & { partitioned?: boolean };
@@ -188,23 +218,22 @@ function safeJsonParse<T>(raw: unknown, fallback: T): T {
   }
 }
 
-export function mapUserRow(row: Record<string, unknown>): UserProfile {
+export async function mapUserRow(row: Record<string, unknown>): Promise<UserProfile> {
   const userId = String(row.id);
-  const clan = db
-    .prepare(
-      `SELECT c.id, c.tag, c.name FROM clan_members cm
-       JOIN clans c ON c.id = cm.clan_id
-       WHERE cm.user_id = ?`
-    )
-    .get(userId) as { id: string; tag: string; name: string } | undefined;
+  const clan = await queryOne<{ id: string; tag: string; name: string }>(
+    `SELECT c.id, c.tag, c.name FROM clan_members cm
+     JOIN clans c ON c.id = cm.clan_id
+     WHERE cm.user_id = $1`,
+    [userId]
+  );
 
   const elo = Number(row.elo || 1000);
   const peakElo = Math.max(elo, Number(row.peak_elo ?? elo));
-  const ranks = getAllRanks();
+  const ranks = await getAllRanks();
   const rankInfo = resolveRankForElo(elo, ranks);
   const peakRankInfo = resolveRankForElo(peakElo, ranks);
   const primaryRole = (row.role as StaffRole) || 'Player';
-  const { roles: customRoles, staffPermissions } = getUserCustomRoles(userId);
+  const { roles: customRoles, staffPermissions } = await getUserCustomRoles(userId);
   const permSet = new Set<RolePermission>([
     ...(DEFAULT_ROLE_PERMISSIONS[primaryRole] ?? []),
     ...staffPermissions,
@@ -273,44 +302,44 @@ export interface AuthenticatedRequest extends Request {
   authToken?: string;
 }
 
-export function authenticateToken(rawToken: string | null | undefined): UserProfile | null {
+export async function authenticateToken(rawToken: string | null | undefined): Promise<UserProfile | null> {
   if (!rawToken) return null;
-  const tokenHash = hashToken(rawToken);
-  const session = db
-    .prepare(
-      `SELECT s.user_id, s.expires_at, u.* FROM sessions s
-       JOIN users u ON u.id = s.user_id
-       WHERE s.token_hash = ? AND u.deleted_at IS NULL`
-    )
-    .get(tokenHash) as Record<string, unknown> | undefined;
+  const tokenHash = await hashToken(rawToken);
+  const session = await queryOne<Record<string, unknown>>(
+    `SELECT s.user_id, s.expires_at, u.* FROM sessions s
+     JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = $1 AND u.deleted_at IS NULL`,
+    [tokenHash]
+  );
 
   if (!session) return null;
 
   if (new Date(String(session.expires_at)).getTime() < Date.now()) {
-    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    await execute('DELETE FROM sessions WHERE token_hash = $1', [tokenHash]);
     return null;
   }
 
   return mapUserRow(session);
 }
 
-export function attachUser(req: AuthenticatedRequest, _res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization;
-  const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-  const cookieToken = req.cookies?.nexora_session as string | undefined;
-  const rawToken = bearerToken || cookieToken;
+export const attachUser = asyncHandler(
+  async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+    const authHeader = req.headers.authorization;
+    const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+    const cookieToken = req.cookies?.nexora_session as string | undefined;
+    const rawToken = bearerToken || cookieToken;
 
-  const user = authenticateToken(rawToken);
-  if (user && rawToken) {
-    req.user = user;
-    req.authToken = rawToken;
+    const user = await authenticateToken(rawToken);
+    if (user && rawToken) {
+      req.user = user;
+      req.authToken = rawToken;
+    }
+    next();
   }
-  next();
-}
+);
 
 export function verifyCsrfForCookieMutation(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
-  // Bearer token in Authorization header or signed game server requests are immune to browser CSRF
   if (req.headers.authorization?.startsWith('Bearer ')) return next();
   if (req.path.startsWith('/api/integrations/')) return next();
 
@@ -328,7 +357,6 @@ export function verifyCsrfForCookieMutation(req: AuthenticatedRequest, res: Resp
   }
   if (requestedWith === 'NEXORA-SPA') return next();
 
-  // If neither same-origin nor custom SPA header is present on cookie-based mutation, block
   if (req.cookies?.nexora_session) {
     return res.status(403).json({ error: 'CSRF verification failed' });
   }
@@ -372,7 +400,6 @@ export function requirePermission(perm: RolePermission) {
   };
 }
 
-// Scrypt password hashing for first-run admin claim
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -388,7 +415,6 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(derived, storedBuf);
 }
 
-// Steam OpenID 2.0 URL builder & server-side verification
 export function buildSteamOpenIdUrl(req: Request): string {
   const baseUrl = getAppBaseUrl(req);
   const returnTo = `${baseUrl}/api/auth/steam/callback`;

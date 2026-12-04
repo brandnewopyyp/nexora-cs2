@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import net from 'node:net';
-import { db } from './db.ts';
+import { execute, queryAll, queryOne, withTransaction } from './db.ts';
 import type { CosmeticAdminReport, CosmeticCategory, CosmeticItem } from '../src/types/nexora.ts';
 
 export const ALLOWED_COSMETIC_IMAGE_HOSTS = new Set([
@@ -403,8 +403,15 @@ export function normalizeByMykelItem(
   const name = typeof raw.name === 'string' ? raw.name.trim() : '';
   if (!id || !name) return null;
 
-  // Skip per-wear duplicates & sticker_slab variants when parsing all.json
-  if (id.startsWith('sticker_slab-') || id.startsWith('crate-') || id.startsWith('key-') || id.startsWith('tool-') || id.startsWith('pet-') || id.startsWith('collectible-') || id.startsWith('highlight-')) {
+  if (
+    id.startsWith('sticker_slab-') ||
+    id.startsWith('crate-') ||
+    id.startsWith('key-') ||
+    id.startsWith('tool-') ||
+    id.startsWith('pet-') ||
+    id.startsWith('collectible-') ||
+    id.startsWith('highlight-')
+  ) {
     return null;
   }
   if (endpointHint === 'all' && id.startsWith('skin-') && /_\d+$/.test(id)) {
@@ -452,14 +459,11 @@ export function normalizeByMykelItem(
     : [];
 
   const rawCrates = Array.isArray(raw.crates)
-    ? (raw.crates as Array<{ id?: string; name?: string; image?: string }>)
-        .filter((c) => typeof c?.name === 'string')
+    ? (raw.crates as Array<{ id?: string; name?: string; image?: string }>).filter((c) => typeof c?.name === 'string')
     : [];
 
   const collection =
-    category === 'Collections'
-      ? name
-      : rawCollections[0]?.name || rawCrates[0]?.name || 'Counter-Strike 2';
+    category === 'Collections' ? name : rawCollections[0]?.name || rawCrates[0]?.name || 'Counter-Strike 2';
 
   const wears = Array.isArray(raw.wears)
     ? (raw.wears as Array<{ name?: string }>)
@@ -598,9 +602,10 @@ export async function validateCosmeticImages(options?: {
           ELSE 13 END, points_price DESC`
       : `ORDER BY featured DESC, points_price DESC`;
 
-    const rows = db
-      .prepare(`SELECT id, image_url FROM cosmetics ${whereClause} ${orderClause} LIMIT ?`)
-      .all(limit) as Array<{ id: string; image_url: string | null }>;
+    const rows = await queryAll<{ id: string; image_url: string | null }>(
+      `SELECT id, image_url FROM cosmetics ${whereClause} ${orderClause} LIMIT $1`,
+      [limit]
+    );
 
     if (rows.length === 0) {
       return { checked: 0, verified: 0, failed: 0 };
@@ -609,17 +614,6 @@ export async function validateCosmeticImages(options?: {
     let verified = 0;
     let failed = 0;
     let idx = 0;
-
-    const updateStmt = db.prepare(
-      `UPDATE cosmetics
-       SET image_status = ?,
-           image_width = ?,
-           image_height = ?,
-           image_content_type = ?,
-           image_checked_at = ?,
-           is_published = ?
-       WHERE id = ?`
-    );
 
     const results: Array<{
       id: string;
@@ -674,11 +668,32 @@ export async function validateCosmeticImages(options?: {
     await Promise.all(Array.from({ length: Math.min(concurrency, rows.length) }, () => worker()));
 
     const checkedAt = new Date().toISOString();
-    db.transaction(() => {
-      for (const r of results) {
-        updateStmt.run(r.status, r.width, r.height, r.contentType, checkedAt, r.published, r.id);
+    await withTransaction(async () => {
+      for (let i = 0; i < results.length; i += 250) {
+        const chunk = results.slice(i, i + 250);
+        await execute(
+          `UPDATE cosmetics AS c
+           SET image_status = u.status,
+               image_width = u.width,
+               image_height = u.height,
+               image_content_type = u.content_type,
+               image_checked_at = $1,
+               is_published = CASE WHEN c.is_enabled = 1 THEN u.published ELSE 0 END
+           FROM UNNEST($2::text[], $3::text[], $4::integer[], $5::integer[], $6::text[], $7::integer[])
+             AS u(id, status, width, height, content_type, published)
+           WHERE c.id = u.id`,
+          [
+            checkedAt,
+            chunk.map((r) => r.id),
+            chunk.map((r) => r.status),
+            chunk.map((r) => r.width),
+            chunk.map((r) => r.height),
+            chunk.map((r) => r.contentType),
+            chunk.map((r) => r.published),
+          ]
+        );
       }
-    })();
+    });
 
     invalidateCosmeticCatalogCache();
     return { checked: rows.length, verified, failed };
@@ -695,13 +710,10 @@ export function schedulePendingImageDrain(): void {
 
   const step = async () => {
     try {
-      const pending = (
-        db
-          .prepare(
-            `SELECT COUNT(*) as c FROM cosmetics WHERE source_name = 'ByMykel CSGO-API' AND image_status = 'pending'`
-          )
-          .get() as { c: number }
-      ).c;
+      const pendingRow = await queryOne<{ c: number }>(
+        `SELECT COUNT(*)::int as c FROM cosmetics WHERE source_name = 'ByMykel CSGO-API' AND image_status = 'pending'`
+      );
+      const pending = pendingRow?.c ?? 0;
 
       if (pending <= 0) {
         backgroundDrainActive = false;
@@ -711,13 +723,17 @@ export function schedulePendingImageDrain(): void {
       if (!syncInProgress && !validationInProgress) {
         await validateCosmeticImages({ limit: 450, onlyPending: true, featuredFirst: true, concurrency: 32 });
       }
-      setTimeout(step, 400);
+      setTimeout(() => {
+        void step();
+      }, 400);
     } catch {
       backgroundDrainActive = false;
     }
   };
 
-  setTimeout(step, 500);
+  setTimeout(() => {
+    void step();
+  }, 500);
 }
 
 export async function syncByMykelCatalog(options?: {
@@ -751,9 +767,10 @@ export async function syncByMykelCatalog(options?: {
   const startedAt = new Date().toISOString();
   const mode = options?.mode || 'full';
 
-  db.prepare(
-    `INSERT INTO cosmetic_sync_logs (id, mode, status, started_at) VALUES (?, ?, 'running', ?)`
-  ).run(logId, mode, startedAt);
+  await execute(
+    `INSERT INTO cosmetic_sync_logs (id, mode, status, started_at) VALUES ($1, $2, 'running', $3)`,
+    [logId, mode, startedAt]
+  );
 
   const errors: string[] = [];
   let importedCount = 0;
@@ -819,128 +836,157 @@ export async function syncByMykelCatalog(options?: {
     }
 
     const syncedAt = new Date().toISOString();
-    const existingRows = db
-      .prepare(`SELECT id, image_url, image_status, is_enabled FROM cosmetics`)
-      .all() as Array<{ id: string; image_url: string | null; image_status: string; is_enabled: number }>;
+    const existingRows = await queryAll<{ id: string; image_url: string | null; image_status: string; is_enabled: number }>(
+      `SELECT id, image_url, image_status, is_enabled FROM cosmetics`
+    );
     const existingMap = new Map(existingRows.map((r) => [r.id, r]));
+    const uniqueCollections = Array.from(new Map(collectionRows.map((c) => [c.id, c])).values());
 
-    const upsertCos = db.prepare(
-      `INSERT INTO cosmetics (
-        id, source_id, name, category, weapon_name, rarity, rarity_color, collection, collections_json,
-        wears_json, min_float, max_float, stattrak_available, souvenir_available, weapon_type,
-        primary_color, secondary_color, pattern_style, points_price, duration_days,
-        description, description_mn, featured, image_url, supports_3d, source_name, last_synced_at,
-        image_status, is_published, is_enabled
-      ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, NULL,
-        ?, ?, ?, ?, ?, ?, ?,
-        ?, ?, ?
-      )
-      ON CONFLICT(id) DO UPDATE SET
-        source_id = excluded.source_id,
-        name = excluded.name,
-        category = excluded.category,
-        weapon_name = excluded.weapon_name,
-        rarity = excluded.rarity,
-        rarity_color = excluded.rarity_color,
-        collection = excluded.collection,
-        collections_json = excluded.collections_json,
-        wears_json = excluded.wears_json,
-        min_float = excluded.min_float,
-        max_float = excluded.max_float,
-        stattrak_available = excluded.stattrak_available,
-        souvenir_available = excluded.souvenir_available,
-        weapon_type = excluded.weapon_type,
-        primary_color = excluded.primary_color,
-        secondary_color = excluded.secondary_color,
-        pattern_style = excluded.pattern_style,
-        points_price = excluded.points_price,
-        description = excluded.description,
-        description_mn = excluded.description_mn,
-        featured = CASE WHEN cosmetics.featured = 1 THEN 1 ELSE excluded.featured END,
-        image_url = excluded.image_url,
-        supports_3d = excluded.supports_3d,
-        source_name = excluded.source_name,
-        last_synced_at = excluded.last_synced_at,
-        image_status = CASE
-          WHEN cosmetics.image_url = excluded.image_url AND cosmetics.image_status = 'verified' THEN 'verified'
-          WHEN excluded.image_url IS NULL THEN 'missing'
-          ELSE 'pending'
-        END,
-        is_published = CASE
-          WHEN excluded.image_url IS NULL THEN 0
-          WHEN cosmetics.image_url = excluded.image_url AND cosmetics.image_status = 'verified' AND cosmetics.is_enabled = 1 THEN 1
-          ELSE 0
-        END`
-    );
-
-    const upsertCol = db.prepare(
-      `INSERT INTO cosmetic_collections (id, name, image_url, item_count, last_synced_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         name = excluded.name,
-         image_url = excluded.image_url,
-         item_count = excluded.item_count,
-         last_synced_at = excluded.last_synced_at`
-    );
-
-    db.transaction(() => {
-      for (const col of collectionRows) {
-        upsertCol.run(col.id, col.name, col.imageUrl, col.itemCount, syncedAt);
-      }
-
-      for (const item of dedupMap.values()) {
-        const prev = existingMap.get(item.id);
-        if (prev) updatedCount += 1;
-        else importedCount += 1;
-
-        const alreadyVerified = prev && prev.image_url === item.imageUrl && prev.image_status === 'verified';
-        const imgStatus = !item.imageUrl ? 'missing' : alreadyVerified ? 'verified' : 'pending';
-        const published = alreadyVerified && prev.is_enabled === 1 ? 1 : 0;
-
-        upsertCos.run(
-          item.id,
-          item.sourceId,
-          item.name,
-          item.category,
-          item.weaponName,
-          item.rarity,
-          item.rarityColor,
-          item.collection,
-          item.collectionsJson,
-          item.wearsJson,
-          item.minFloat,
-          item.maxFloat,
-          item.stattrakAvailable,
-          item.souvenirAvailable,
-          item.weaponType,
-          item.primaryColor,
-          item.secondaryColor,
-          item.patternStyle,
-          item.pointsPrice,
-          item.description,
-          item.descriptionMn,
-          item.featured,
-          item.imageUrl,
-          item.supports3D,
-          item.sourceName,
-          syncedAt,
-          imgStatus,
-          published,
-          prev ? prev.is_enabled : 1
+    await withTransaction(async () => {
+      for (let i = 0; i < uniqueCollections.length; i += 200) {
+        const chunk = uniqueCollections.slice(i, i + 200);
+        await execute(
+          `INSERT INTO cosmetic_collections (id, name, image_url, item_count, last_synced_at)
+           SELECT u.id, u.name, u.image_url, u.item_count, $1
+           FROM UNNEST($2::text[], $3::text[], $4::text[], $5::integer[])
+             AS u(id, name, image_url, item_count)
+           ON CONFLICT(id) DO UPDATE SET
+             name = EXCLUDED.name,
+             image_url = EXCLUDED.image_url,
+             item_count = EXCLUDED.item_count,
+             last_synced_at = EXCLUDED.last_synced_at`,
+          [
+            syncedAt,
+            chunk.map((c) => c.id),
+            chunk.map((c) => c.name),
+            chunk.map((c) => c.imageUrl),
+            chunk.map((c) => c.itemCount),
+          ]
         );
       }
 
-      // Ensure at least 5 iconic verified-eligible items are marked featured across key categories
-      const featuredCount = (
-        db.prepare(`SELECT COUNT(*) as c FROM cosmetics WHERE featured = 1 AND source_name = 'ByMykel CSGO-API'`).get() as {
-          c: number;
+      const items = Array.from(dedupMap.values());
+      for (let i = 0; i < items.length; i += 200) {
+        const chunk = items.slice(i, i + 200);
+        const statuses: string[] = [];
+        const publishedFlags: number[] = [];
+        const enabledFlags: number[] = [];
+
+        for (const item of chunk) {
+          const prev = existingMap.get(item.id);
+          if (prev) updatedCount += 1;
+          else importedCount += 1;
+
+          const alreadyVerified = prev && prev.image_url === item.imageUrl && prev.image_status === 'verified';
+          const imgStatus = !item.imageUrl ? 'missing' : alreadyVerified ? 'verified' : 'pending';
+          const published = alreadyVerified && prev.is_enabled === 1 ? 1 : 0;
+          statuses.push(imgStatus);
+          publishedFlags.push(published);
+          enabledFlags.push(prev ? prev.is_enabled : 1);
         }
-      ).c;
-      if (featuredCount < 5) {
-        db.prepare(
+
+        await execute(
+          `INSERT INTO cosmetics (
+            id, source_id, name, category, weapon_name, rarity, rarity_color, collection, collections_json,
+            wears_json, min_float, max_float, stattrak_available, souvenir_available, weapon_type,
+            primary_color, secondary_color, pattern_style, points_price, duration_days,
+            description, description_mn, featured, image_url, supports_3d, source_name, last_synced_at,
+            image_status, is_published, is_enabled
+          )
+          SELECT
+            u.id, u.source_id, u.name, u.category, u.weapon_name, u.rarity, u.rarity_color, u.collection, u.collections_json,
+            u.wears_json, u.min_float, u.max_float, u.stattrak_available, u.souvenir_available, u.weapon_type,
+            u.primary_color, u.secondary_color, u.pattern_style, u.points_price, NULL,
+            u.description, u.description_mn, u.featured, u.image_url, u.supports_3d, u.source_name, $1,
+            u.image_status, u.is_published, u.is_enabled
+          FROM UNNEST(
+            $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[],
+            $11::text[], $12::double precision[], $13::double precision[], $14::integer[], $15::integer[], $16::text[],
+            $17::text[], $18::text[], $19::text[], $20::integer[],
+            $21::text[], $22::text[], $23::integer[], $24::text[], $25::integer[], $26::text[],
+            $27::text[], $28::integer[], $29::integer[]
+          ) AS u(
+            id, source_id, name, category, weapon_name, rarity, rarity_color, collection, collections_json,
+            wears_json, min_float, max_float, stattrak_available, souvenir_available, weapon_type,
+            primary_color, secondary_color, pattern_style, points_price,
+            description, description_mn, featured, image_url, supports_3d, source_name,
+            image_status, is_published, is_enabled
+          )
+          ON CONFLICT(id) DO UPDATE SET
+            source_id = EXCLUDED.source_id,
+            name = EXCLUDED.name,
+            category = EXCLUDED.category,
+            weapon_name = EXCLUDED.weapon_name,
+            rarity = EXCLUDED.rarity,
+            rarity_color = EXCLUDED.rarity_color,
+            collection = EXCLUDED.collection,
+            collections_json = EXCLUDED.collections_json,
+            wears_json = EXCLUDED.wears_json,
+            min_float = EXCLUDED.min_float,
+            max_float = EXCLUDED.max_float,
+            stattrak_available = EXCLUDED.stattrak_available,
+            souvenir_available = EXCLUDED.souvenir_available,
+            weapon_type = EXCLUDED.weapon_type,
+            primary_color = EXCLUDED.primary_color,
+            secondary_color = EXCLUDED.secondary_color,
+            pattern_style = EXCLUDED.pattern_style,
+            points_price = EXCLUDED.points_price,
+            description = EXCLUDED.description,
+            description_mn = EXCLUDED.description_mn,
+            featured = CASE WHEN cosmetics.featured = 1 THEN 1 ELSE EXCLUDED.featured END,
+            image_url = EXCLUDED.image_url,
+            supports_3d = EXCLUDED.supports_3d,
+            source_name = EXCLUDED.source_name,
+            last_synced_at = EXCLUDED.last_synced_at,
+            image_status = CASE
+              WHEN cosmetics.image_url = EXCLUDED.image_url AND cosmetics.image_status = 'verified' THEN 'verified'
+              WHEN EXCLUDED.image_url IS NULL THEN 'missing'
+              ELSE 'pending'
+            END,
+            is_published = CASE
+              WHEN EXCLUDED.image_url IS NULL THEN 0
+              WHEN cosmetics.image_url = EXCLUDED.image_url AND cosmetics.image_status = 'verified' AND cosmetics.is_enabled = 1 THEN 1
+              ELSE 0
+            END`,
+          [
+            syncedAt,
+            chunk.map((item) => item.id),
+            chunk.map((item) => item.sourceId),
+            chunk.map((item) => item.name),
+            chunk.map((item) => item.category),
+            chunk.map((item) => item.weaponName),
+            chunk.map((item) => item.rarity),
+            chunk.map((item) => item.rarityColor),
+            chunk.map((item) => item.collection),
+            chunk.map((item) => item.collectionsJson),
+            chunk.map((item) => item.wearsJson),
+            chunk.map((item) => item.minFloat),
+            chunk.map((item) => item.maxFloat),
+            chunk.map((item) => item.stattrakAvailable),
+            chunk.map((item) => item.souvenirAvailable),
+            chunk.map((item) => item.weaponType),
+            chunk.map((item) => item.primaryColor),
+            chunk.map((item) => item.secondaryColor),
+            chunk.map((item) => item.patternStyle),
+            chunk.map((item) => item.pointsPrice),
+            chunk.map((item) => item.description),
+            chunk.map((item) => item.descriptionMn),
+            chunk.map((item) => item.featured),
+            chunk.map((item) => item.imageUrl),
+            chunk.map((item) => item.supports3D),
+            chunk.map((item) => item.sourceName),
+            statuses,
+            publishedFlags,
+            enabledFlags,
+          ]
+        );
+      }
+
+      const featuredRow = await queryOne<{ c: number }>(
+        `SELECT COUNT(*)::int as c FROM cosmetics WHERE featured = 1 AND source_name = 'ByMykel CSGO-API'`
+      );
+      if ((featuredRow?.c ?? 0) < 5) {
+        await execute(
           `UPDATE cosmetics SET featured = 1
            WHERE id IN (
              SELECT id FROM cosmetics
@@ -948,32 +994,31 @@ export async function syncByMykelCatalog(options?: {
              ORDER BY points_price DESC, name ASC
              LIMIT 5
            )`
-        ).run();
+        );
       }
-    })();
+    });
 
-    // Ensure top items per category + featured items are immediately validated and published
     const immediateResult = await validateFeaturedAndCategorySeeds(options?.validateFeaturedLimit ?? 260);
     invalidateCosmeticCatalogCache();
 
-    // Kick off non-blocking background validation for remaining pending items
     schedulePendingImageDrain();
 
     const finishedAt = new Date().toISOString();
-    db.prepare(
+    await execute(
       `UPDATE cosmetic_sync_logs
-       SET status = ?, imported_count = ?, updated_count = ?, verified_images = ?, failed_images = ?, skipped_count = ?, errors_json = ?, finished_at = ?
-       WHERE id = ?`
-    ).run(
-      errors.length > 0 && importedCount + updatedCount === 0 ? 'failed' : 'completed',
-      importedCount,
-      updatedCount,
-      immediateResult.verified,
-      immediateResult.failed,
-      skippedCount,
-      JSON.stringify(errors.slice(0, 20)),
-      finishedAt,
-      logId
+       SET status = $1, imported_count = $2, updated_count = $3, verified_images = $4, failed_images = $5, skipped_count = $6, errors_json = $7, finished_at = $8
+       WHERE id = $9`,
+      [
+        errors.length > 0 && importedCount + updatedCount === 0 ? 'failed' : 'completed',
+        importedCount,
+        updatedCount,
+        immediateResult.verified,
+        immediateResult.failed,
+        skippedCount,
+        JSON.stringify(errors.slice(0, 20)),
+        finishedAt,
+        logId,
+      ]
     );
 
     return {
@@ -989,9 +1034,10 @@ export async function syncByMykelCatalog(options?: {
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Catalog sync error';
     errors.push(msg);
-    db.prepare(
-      `UPDATE cosmetic_sync_logs SET status = 'failed', errors_json = ?, finished_at = ? WHERE id = ?`
-    ).run(JSON.stringify(errors), new Date().toISOString(), logId);
+    await execute(
+      `UPDATE cosmetic_sync_logs SET status = 'failed', errors_json = $1, finished_at = $2 WHERE id = $3`,
+      [JSON.stringify(errors), new Date().toISOString(), logId]
+    ).catch(() => undefined);
     return {
       ok: false,
       logId,
@@ -1012,39 +1058,43 @@ async function validateFeaturedAndCategorySeeds(totalBudget = 260): Promise<{ ve
   const perCat = Math.max(12, Math.floor((totalBudget - 20) / categories.length));
 
   const targetIds = new Set<string>();
-  const featuredRows = db
-    .prepare(
-      `SELECT id FROM cosmetics WHERE source_name = 'ByMykel CSGO-API' AND featured = 1 AND image_url IS NOT NULL LIMIT 25`
-    )
-    .all() as Array<{ id: string }>;
+  const featuredRows = await queryAll<{ id: string }>(
+    `SELECT id FROM cosmetics WHERE source_name = 'ByMykel CSGO-API' AND featured = 1 AND image_url IS NOT NULL LIMIT 25`
+  );
   featuredRows.forEach((r) => targetIds.add(r.id));
 
   for (const cat of categories) {
-    const catRows = db
-      .prepare(
-        `SELECT id FROM cosmetics
-         WHERE source_name = 'ByMykel CSGO-API' AND category = ? AND image_url IS NOT NULL
-         ORDER BY featured DESC, points_price DESC, name ASC
-         LIMIT ?`
-      )
-      .all(cat, perCat) as Array<{ id: string }>;
+    const catRows = await queryAll<{ id: string }>(
+      `SELECT id FROM cosmetics
+       WHERE source_name = 'ByMykel CSGO-API' AND category = $1 AND image_url IS NOT NULL
+       ORDER BY featured DESC, points_price DESC, name ASC
+       LIMIT $2`,
+      [cat, perCat]
+    );
     catRows.forEach((r) => targetIds.add(r.id));
   }
 
   const ids = Array.from(targetIds);
   if (ids.length === 0) return { verified: 0, failed: 0 };
 
-  const placeholders = ids.map(() => '?').join(',');
-  const rows = db
-    .prepare(`SELECT id, image_url FROM cosmetics WHERE id IN (${placeholders}) AND image_status != 'verified'`)
-    .all(...ids) as Array<{ id: string; image_url: string | null }>;
+  const rows = await queryAll<{ id: string; image_url: string | null }>(
+    `SELECT id, image_url FROM cosmetics WHERE id = ANY($1::text[]) AND image_status != 'verified'`,
+    [ids]
+  );
 
   if (rows.length === 0) return { verified: 0, failed: 0 };
 
   let verified = 0;
   let failed = 0;
   let idx = 0;
-  const results: Array<{ id: string; status: string; width: number | null; height: number | null; contentType: string | null; pub: number }> = [];
+  const results: Array<{
+    id: string;
+    status: string;
+    width: number | null;
+    height: number | null;
+    contentType: string | null;
+    pub: number;
+  }> = [];
 
   const worker = async () => {
     while (idx < rows.length) {
@@ -1077,14 +1127,32 @@ async function validateFeaturedAndCategorySeeds(totalBudget = 260): Promise<{ ve
 
   await Promise.all(Array.from({ length: Math.min(32, rows.length) }, () => worker()));
   const now = new Date().toISOString();
-  const stmt = db.prepare(
-    `UPDATE cosmetics SET image_status = ?, image_width = ?, image_height = ?, image_content_type = ?, image_checked_at = ?, is_published = ? WHERE id = ?`
-  );
-  db.transaction(() => {
-    for (const r of results) {
-      stmt.run(r.status, r.width, r.height, r.contentType, now, r.pub, r.id);
+  await withTransaction(async () => {
+    for (let i = 0; i < results.length; i += 250) {
+      const chunk = results.slice(i, i + 250);
+      await execute(
+        `UPDATE cosmetics AS c
+         SET image_status = u.status,
+             image_width = u.width,
+             image_height = u.height,
+             image_content_type = u.content_type,
+             image_checked_at = $1,
+             is_published = CASE WHEN c.is_enabled = 1 THEN u.pub ELSE 0 END
+         FROM UNNEST($2::text[], $3::text[], $4::integer[], $5::integer[], $6::text[], $7::integer[])
+           AS u(id, status, width, height, content_type, pub)
+         WHERE c.id = u.id`,
+        [
+          now,
+          chunk.map((r) => r.id),
+          chunk.map((r) => r.status),
+          chunk.map((r) => r.width),
+          chunk.map((r) => r.height),
+          chunk.map((r) => r.contentType),
+          chunk.map((r) => r.pub),
+        ]
+      );
     }
-  })();
+  });
 
   return { verified, failed };
 }
@@ -1138,59 +1206,52 @@ export function mapCosmeticRow(r: Record<string, unknown>): CosmeticItem {
   };
 }
 
-export function getCosmeticAdminReport(): CosmeticAdminReport {
-  const countsRow = db
-    .prepare(
-      `SELECT
-         COUNT(*) as total_imported,
-         SUM(CASE WHEN is_published = 1 AND is_enabled = 1 AND image_status = 'verified' THEN 1 ELSE 0 END) as published,
-         SUM(CASE WHEN image_status = 'verified' THEN 1 ELSE 0 END) as verified_images,
-         SUM(CASE WHEN image_status = 'pending' THEN 1 ELSE 0 END) as pending_images,
-         SUM(CASE WHEN image_status = 'broken' THEN 1 ELSE 0 END) as broken_images,
-         SUM(CASE WHEN image_status = 'missing' THEN 1 ELSE 0 END) as missing_images,
-         SUM(CASE WHEN is_enabled = 0 THEN 1 ELSE 0 END) as disabled_items
-       FROM cosmetics
-       WHERE source_name = 'ByMykel CSGO-API'`
-    )
-    .get() as Record<string, number | null>;
+export async function getCosmeticAdminReport(): Promise<CosmeticAdminReport> {
+  const countsRow = await queryOne<Record<string, number | null>>(
+    `SELECT
+       COUNT(*)::int as total_imported,
+       COALESCE(SUM(CASE WHEN is_published = 1 AND is_enabled = 1 AND image_status = 'verified' THEN 1 ELSE 0 END), 0)::int as published,
+       COALESCE(SUM(CASE WHEN image_status = 'verified' THEN 1 ELSE 0 END), 0)::int as verified_images,
+       COALESCE(SUM(CASE WHEN image_status = 'pending' THEN 1 ELSE 0 END), 0)::int as pending_images,
+       COALESCE(SUM(CASE WHEN image_status = 'broken' THEN 1 ELSE 0 END), 0)::int as broken_images,
+       COALESCE(SUM(CASE WHEN image_status = 'missing' THEN 1 ELSE 0 END), 0)::int as missing_images,
+       COALESCE(SUM(CASE WHEN is_enabled = 0 THEN 1 ELSE 0 END), 0)::int as disabled_items
+     FROM cosmetics
+     WHERE source_name = 'ByMykel CSGO-API'`
+  );
 
-  const catRows = db
-    .prepare(
-      `SELECT category, COUNT(*) as c
-       FROM cosmetics
-       WHERE source_name = 'ByMykel CSGO-API' AND is_published = 1 AND is_enabled = 1 AND image_status = 'verified'
-       GROUP BY category`
-    )
-    .all() as Array<{ category: string; c: number }>;
+  const catRows = await queryAll<{ category: string; c: number }>(
+    `SELECT category, COUNT(*)::int as c
+     FROM cosmetics
+     WHERE source_name = 'ByMykel CSGO-API' AND is_published = 1 AND is_enabled = 1 AND image_status = 'verified'
+     GROUP BY category`
+  );
 
-  const collectionsCount = (db.prepare(`SELECT COUNT(*) as c FROM cosmetic_collections`).get() as { c: number }).c;
+  const collectionsCount =
+    (await queryOne<{ c: number }>(`SELECT COUNT(*)::int as c FROM cosmetic_collections`))?.c ?? 0;
 
-  const duplicateGroups = db
-    .prepare(
-      `SELECT name, COUNT(*) as count
-       FROM cosmetics
-       WHERE source_name = 'ByMykel CSGO-API'
-       GROUP BY name
-       HAVING COUNT(*) > 1
-       LIMIT 20`
-    )
-    .all() as Array<{ name: string; count: number }>;
+  const duplicateGroups = await queryAll<{ name: string; count: number }>(
+    `SELECT name, COUNT(*)::int as count
+     FROM cosmetics
+     WHERE source_name = 'ByMykel CSGO-API'
+     GROUP BY name
+     HAVING COUNT(*) > 1
+     LIMIT 20`
+  );
 
-  const syncLogsRows = db
-    .prepare(`SELECT * FROM cosmetic_sync_logs ORDER BY started_at DESC LIMIT 15`)
-    .all() as Array<Record<string, unknown>>;
+  const syncLogsRows = await queryAll<Record<string, unknown>>(
+    `SELECT * FROM cosmetic_sync_logs ORDER BY started_at DESC LIMIT 15`
+  );
 
-  const problemRows = db
-    .prepare(
-      `SELECT * FROM cosmetics
-       WHERE source_name = 'ByMykel CSGO-API' AND (image_status IN ('broken', 'missing') OR is_enabled = 0)
-       ORDER BY image_checked_at DESC, name ASC
-       LIMIT 60`
-    )
-    .all() as Array<Record<string, unknown>>;
+  const problemRows = await queryAll<Record<string, unknown>>(
+    `SELECT * FROM cosmetics
+     WHERE source_name = 'ByMykel CSGO-API' AND (image_status IN ('broken', 'missing') OR is_enabled = 0)
+     ORDER BY image_checked_at DESC, name ASC
+     LIMIT 60`
+  );
 
   const categoryCounts: Record<string, number> = {};
-  for (const r of catRows) categoryCounts[r.category] = r.c;
+  for (const r of catRows) categoryCounts[r.category] = Number(r.c || 0);
 
   return {
     totals: {
@@ -1202,7 +1263,7 @@ export function getCosmeticAdminReport(): CosmeticAdminReport {
       missingImages: Number(countsRow?.missing_images || 0),
       disabledItems: Number(countsRow?.disabled_items || 0),
       duplicateNames: duplicateGroups.length,
-      collectionsCount,
+      collectionsCount: Number(collectionsCount),
     },
     categoryCounts,
     syncInProgress,
@@ -1236,19 +1297,22 @@ export function startCosmeticSyncScheduler(): void {
   schedulerStarted = true;
 
   setTimeout(() => {
-    const count = (
-      db
-        .prepare(
-          `SELECT COUNT(*) as c FROM cosmetics WHERE source_name = 'ByMykel CSGO-API' AND image_status = 'verified'`
-        )
-        .get() as { c: number }
-    ).c;
+    void (async () => {
+      try {
+        const row = await queryOne<{ c: number }>(
+          `SELECT COUNT(*)::int as c FROM cosmetics WHERE source_name = 'ByMykel CSGO-API' AND image_status = 'verified'`
+        );
+        const count = row?.c ?? 0;
 
-    if (count < 50) {
-      syncByMykelCatalog({ mode: 'initial', validateFeaturedLimit: 260 }).catch(() => {});
-    } else {
-      schedulePendingImageDrain();
-    }
+        if (count < 50) {
+          await syncByMykelCatalog({ mode: 'initial', validateFeaturedLimit: 260 });
+        } else {
+          schedulePendingImageDrain();
+        }
+      } catch {
+        // ignore startup cosmetic sync failure
+      }
+    })();
   }, 800);
 
   // Periodic background incremental sync every 6 hours

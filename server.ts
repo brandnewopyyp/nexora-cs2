@@ -1,11 +1,11 @@
-import 'dotenv/config';
+import './server/env.ts';
 import http from 'node:http';
-import express from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import cookieParser from 'cookie-parser';
 import path from 'node:path';
 import fs from 'node:fs';
 import { createServer as createViteServer } from 'vite';
-import { db, initDatabase } from './server/db.ts';
+import { closeDatabase, initDatabase } from './server/db.ts';
 import { attachUser, verifyCsrfForCookieMutation } from './server/auth.ts';
 import { registerRoutes, broadcastTelemetry, getOverviewStats } from './server/routes.ts';
 import { attachRealtimeWebSocket, shutdownRealtimeWebSocket } from './server/realtime.ts';
@@ -13,16 +13,18 @@ import { refreshAllServers } from './server/sourceQuery.ts';
 import { startCosmeticSyncScheduler } from './server/cosmeticSync.ts';
 
 async function startServer() {
-  initDatabase();
+  await initDatabase();
 
   const app = express();
-  const PORT = 3000;
+  const PORT = process.env.DEFAULT_APP_PORT
+    ? Number(process.env.DEFAULT_APP_PORT)
+    : Number(process.env.PORT) || 3000;
 
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
 
-  // Security headers compatible with AI Studio iframe preview
+  // Security headers compatible with AI Studio iframe preview & Render
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -37,16 +39,25 @@ async function startServer() {
     res.status(404).json({ error: 'API route not found' });
   });
 
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      return next(err);
+    }
+    const message = err instanceof Error ? err.message : 'Internal server error';
+    console.error(`[API Error] ${req.method} ${req.originalUrl}:`, message);
+    res.status(500).json({ error: 'Internal server error' });
+  });
+
   // Background A2S server telemetry refresh every 45s
   const initialRefreshTimer = setTimeout(() => {
     refreshAllServers()
-      .then(() => broadcastTelemetry('overview', getOverviewStats()))
+      .then(async () => broadcastTelemetry('overview', await getOverviewStats()))
       .catch(() => {});
   }, 4000);
 
   const periodicRefreshTimer = setInterval(() => {
     refreshAllServers()
-      .then(() => broadcastTelemetry('overview', getOverviewStats()))
+      .then(async () => broadcastTelemetry('overview', await getOverviewStats()))
       .catch(() => {});
   }, 45000);
 
@@ -76,16 +87,15 @@ async function startServer() {
     clearTimeout(initialRefreshTimer);
     clearInterval(periodicRefreshTimer);
     shutdownRealtimeWebSocket();
-    httpServer.close(() => {
+    httpServer.close(async () => {
       try {
-        db.pragma('wal_checkpoint(TRUNCATE)');
-        db.close();
+        await closeDatabase();
       } catch {
         // ignore close errors
       }
       process.exit(0);
     });
-    setTimeout(() => process.exit(0), 2000).unref();
+    setTimeout(() => process.exit(0), 3000).unref();
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
@@ -96,4 +106,7 @@ async function startServer() {
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('[NEXORA Startup Error]', err instanceof Error ? err.message : err);
+  process.exit(1);
+});

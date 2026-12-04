@@ -5,9 +5,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getEffectivePermissions, getUserCustomRoles, hasMinimumRole, hashPassword, mapUserRow, verifyPassword } from '../server/auth';
 import {
   applyAtomicPointsTransaction,
-  db,
+  closeDatabase,
+  execute,
   initDatabase,
   migrateLegacyFictionalCosmetics,
+  queryAll,
+  queryOne,
   UPLOADS_DIR,
 } from '../server/db';
 import {
@@ -47,46 +50,51 @@ describe('NEXORA CS2 Core Security, Economy, Telemetry & UI Systems', () => {
   const testRoleId = `role_test_${crypto.randomUUID().slice(0, 8)}`;
   const createdUploadFiles: string[] = [];
 
-  beforeAll(() => {
-    initDatabase();
+  beforeAll(async () => {
+    await initDatabase();
     const now = new Date().toISOString();
-    db.prepare(
+    await execute(
       `INSERT INTO users (id, username, display_name, role, elo, seasonal_elo, peak_elo, nex_points, privacy_profile_public, last_seen_at, created_at)
-       VALUES (?, ?, ?, 'Player', 990, 990, 990, 500, 0, ?, ?)`
-    ).run(testUserId, testUserId, 'VitestPlayer', now, now);
-    db.prepare(
+       VALUES ($1, $2, $3, 'Player', 990, 990, 990, 500, 0, $4, $5)`,
+      [testUserId, testUserId, 'VitestPlayer', now, now]
+    );
+    await execute(
       `INSERT INTO player_statistics (user_id, wins, losses, kills, deaths, headshots, damage_dealt, rounds_played, playtime_hours, weekly_elo_delta, monthly_elo_delta)
-       VALUES (?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)`
-    ).run(testUserId);
+       VALUES ($1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)`,
+      [testUserId]
+    );
 
-    db.prepare(
+    await execute(
       `INSERT INTO users (id, username, display_name, role, elo, seasonal_elo, peak_elo, nex_points, last_seen_at, created_at)
-       VALUES (?, ?, ?, 'Player', 1400, 1400, 1400, 100, ?, ?)`
-    ).run(testOppId, testOppId, 'VitestOpponent', now, now);
-    db.prepare(
+       VALUES ($1, $2, $3, 'Player', 1400, 1400, 1400, 100, $4, $5)`,
+      [testOppId, testOppId, 'VitestOpponent', now, now]
+    );
+    await execute(
       `INSERT INTO player_statistics (user_id, wins, losses, kills, deaths, headshots, damage_dealt, rounds_played, playtime_hours, weekly_elo_delta, monthly_elo_delta)
-       VALUES (?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)`
-    ).run(testOppId);
-  });
+       VALUES ($1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)`,
+      [testOppId]
+    );
+  }, 45000);
 
-  afterAll(() => {
-    db.prepare('DELETE FROM user_roles WHERE user_id IN (?, ?) OR role_id = ?').run(testUserId, testOppId, testRoleId);
-    db.prepare('DELETE FROM custom_roles WHERE id = ?').run(testRoleId);
-    db.prepare('DELETE FROM elo_history WHERE user_id IN (?, ?) OR actor_id = ?').run(testUserId, testOppId, testUserId);
-    db.prepare('DELETE FROM match_players WHERE match_id = ? OR user_id IN (?, ?)').run(testMatchId, testUserId, testOppId);
-    db.prepare('DELETE FROM matches WHERE id = ?').run(testMatchId);
-    db.prepare('DELETE FROM audit_logs WHERE actor_id = ?').run(testUserId);
-    db.prepare('DELETE FROM reward_transactions WHERE user_id IN (?, ?)').run(testUserId, testOppId);
-    db.prepare('DELETE FROM player_statistics WHERE user_id IN (?, ?)').run(testUserId, testOppId);
-    db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(testUserId, testOppId);
+  afterAll(async () => {
+    await execute('DELETE FROM user_roles WHERE user_id = ANY($1::text[]) OR role_id = $2', [[testUserId, testOppId], testRoleId]);
+    await execute('DELETE FROM custom_roles WHERE id = $1', [testRoleId]);
+    await execute('DELETE FROM elo_history WHERE user_id = ANY($1::text[]) OR actor_id = $2', [[testUserId, testOppId], testUserId]);
+    await execute('DELETE FROM match_players WHERE match_id = $1 OR user_id = ANY($2::text[])', [testMatchId, [testUserId, testOppId]]);
+    await execute('DELETE FROM matches WHERE id = $1', [testMatchId]);
+    await execute('DELETE FROM audit_logs WHERE actor_id = $1', [testUserId]);
+    await execute('DELETE FROM reward_transactions WHERE user_id = ANY($1::text[])', [[testUserId, testOppId]]);
+    await execute('DELETE FROM player_statistics WHERE user_id = ANY($1::text[])', [[testUserId, testOppId]]);
+    await execute('DELETE FROM users WHERE id = ANY($1::text[])', [[testUserId, testOppId]]);
     for (const f of createdUploadFiles) {
       const target = path.join(UPLOADS_DIR, f);
       if (fs.existsSync(target)) fs.unlinkSync(target);
     }
-  });
+    await closeDatabase();
+  }, 30000);
 
-  it('prevents negative NEX Points balance and rejects duplicate referenceId transactions', () => {
-    const overdraw = applyAtomicPointsTransaction({
+  it('prevents negative NEX Points balance and rejects duplicate referenceId transactions', async () => {
+    const overdraw = await applyAtomicPointsTransaction({
       userId: testUserId,
       amount: -9999,
       type: 'test_overdraw',
@@ -96,7 +104,7 @@ describe('NEXORA CS2 Core Security, Economy, Telemetry & UI Systems', () => {
     expect(overdraw.newBalance).toBe(500);
 
     const ref = `ref_${crypto.randomUUID()}`;
-    const first = applyAtomicPointsTransaction({
+    const first = await applyAtomicPointsTransaction({
       userId: testUserId,
       amount: 100,
       type: 'test_credit',
@@ -106,7 +114,7 @@ describe('NEXORA CS2 Core Security, Economy, Telemetry & UI Systems', () => {
     expect(first.ok).toBe(true);
     expect(first.newBalance).toBe(600);
 
-    const duplicate = applyAtomicPointsTransaction({
+    const duplicate = await applyAtomicPointsTransaction({
       userId: testUserId,
       amount: 100,
       type: 'test_credit',
@@ -132,8 +140,8 @@ describe('NEXORA CS2 Core Security, Economy, Telemetry & UI Systems', () => {
     expect(hasMinimumRole('Owner', 'Administrator')).toBe(true);
   });
 
-  it('resolves all 20 competitive rank tiers accurately across ELO boundaries', () => {
-    const ranks = getAllRanks();
+  it('resolves all 20 competitive rank tiers accurately across ELO boundaries', async () => {
+    const ranks = await getAllRanks();
     expect(ranks.length).toBeGreaterThanOrEqual(20);
     expect(resolveRankForElo(0, ranks).currentRank.id).toBe('rank_bronze_1');
     expect(resolveRankForElo(1000, ranks).currentRank.id).toBe('rank_silver_3');
@@ -144,14 +152,15 @@ describe('NEXORA CS2 Core Security, Economy, Telemetry & UI Systems', () => {
     expect(legend.progressPercent).toBe(100);
   });
 
-  it('updates ELO, elo_history, player_statistics, and detects rank-up on match completion', () => {
+  it('updates ELO, elo_history, player_statistics, and detects rank-up on match completion', async () => {
     const now = new Date().toISOString();
-    db.prepare(
+    await execute(
       `INSERT INTO matches (id, server_id, season_id, map, mode, score_ct, score_t, status, mvp_user_id, started_at, ended_at)
-       VALUES (?, 'srv_comp_1', 's1', 'de_mirage', 'Competitive 5v5', 13, 5, 'completed', ?, ?, ?)`
-    ).run(testMatchId, testUserId, now, now);
+       VALUES ($1, 'srv_comp_1', 's1', 'de_mirage', 'Competitive 5v5', 13, 5, 'completed', $2, $3, $4)`,
+      [testMatchId, testUserId, now, now]
+    );
 
-    const res = applyMatchResultElo({
+    const res = await applyMatchResultElo({
       matchId: testMatchId,
       scoreCt: 13,
       scoreT: 5,
@@ -168,25 +177,25 @@ describe('NEXORA CS2 Core Security, Economy, Telemetry & UI Systems', () => {
     expect(pUpdate!.eloAfter).toBeGreaterThanOrEqual(1010);
     expect(res.rankUps.some((ru) => ru.userId === testUserId && ru.newRank.id === 'rank_silver_3')).toBe(true);
 
-    const stats = db.prepare('SELECT wins, kills FROM player_statistics WHERE user_id = ?').get(testUserId) as {
-      wins: number;
-      kills: number;
-    };
+    const stats = (await queryOne<{ wins: number; kills: number }>(
+      'SELECT wins, kills FROM player_statistics WHERE user_id = $1',
+      [testUserId]
+    ))!;
     expect(stats.wins).toBe(1);
     expect(stats.kills).toBe(26);
   });
 
-  it('audits manual ELO adjustments and preserves seasonal soft-reset math without mutating test seed state permanently', () => {
-    const snapshot = db.prepare('SELECT id, seasonal_elo, placement_matches_played, season_wins, season_losses FROM users').all() as Array<{
+  it('audits manual ELO adjustments and preserves seasonal soft-reset math without mutating test seed state permanently', async () => {
+    const snapshot = await queryAll<{
       id: string;
       seasonal_elo: number;
       placement_matches_played: number;
       season_wins: number;
       season_losses: number;
-    }>;
+    }>('SELECT id, seasonal_elo, placement_matches_played, season_wins, season_losses FROM users');
 
     try {
-      const adj = adjustUserEloAudited({
+      const adj = await adjustUserEloAudited({
         userId: testUserId,
         newElo: 2000,
         reason: 'Vitest ELO calibration check',
@@ -196,45 +205,47 @@ describe('NEXORA CS2 Core Security, Economy, Telemetry & UI Systems', () => {
       expect(adj.ok).toBe(true);
       expect(adj.eloAfter).toBe(2000);
 
-      const resetRes = performSeasonalReset({
+      const resetRes = await performSeasonalReset({
         actorId: testUserId,
         actorName: 'VitestPlayer',
         reason: 'Vitest seasonal boundary check',
       });
       expect(resetRes.resetCount).toBeGreaterThan(0);
 
-      const postReset = db.prepare('SELECT seasonal_elo, placement_matches_played FROM users WHERE id = ?').get(testUserId) as {
-        seasonal_elo: number;
-        placement_matches_played: number;
-      };
+      const postReset = (await queryOne<{ seasonal_elo: number; placement_matches_played: number }>(
+        'SELECT seasonal_elo, placement_matches_played FROM users WHERE id = $1',
+        [testUserId]
+      ))!;
       expect(postReset.placement_matches_played).toBe(0);
       expect(postReset.seasonal_elo).toBeLessThan(2000);
       expect(postReset.seasonal_elo).toBeGreaterThanOrEqual(1000);
     } finally {
-      const restore = db.prepare(
-        `UPDATE users SET seasonal_elo = ?, placement_matches_played = ?, season_wins = ?, season_losses = ? WHERE id = ?`
-      );
       for (const s of snapshot) {
-        restore.run(s.seasonal_elo, s.placement_matches_played, s.season_wins, s.season_losses, s.id);
+        await execute(
+          `UPDATE users SET seasonal_elo = $1, placement_matches_played = $2, season_wins = $3, season_losses = $4 WHERE id = $5`,
+          [s.seasonal_elo, s.placement_matches_played, s.season_wins, s.season_losses, s.id]
+        );
       }
     }
   });
 
-  it('isolates non-staff cosmetic roles (is_staff = 0) so they never grant admin permissions', () => {
+  it('isolates non-staff cosmetic roles (is_staff = 0) so they never grant admin permissions', async () => {
     const now = new Date().toISOString();
-    db.prepare(
+    await execute(
       `INSERT INTO custom_roles (id, name, name_mn, slug, color, gradient_to, animated_gradient, icon_key, priority, permissions_json, is_staff, is_system, created_at)
-       VALUES (?, 'Vitest VIP Glow', 'Витест VIP', ?, '#F2CB7B', '#8B5CF6', 1, 'gem', 60, ?, 0, 0, ?)`
-    ).run(testRoleId, testRoleId, JSON.stringify(['can_admin_panel', 'can_manage_roles']), now);
+       VALUES ($1, 'Vitest VIP Glow', 'Витест VIP', $2, '#F2CB7B', '#8B5CF6', 1, 'gem', 60, $3, 0, 0, $4)`,
+      [testRoleId, testRoleId, JSON.stringify(['can_admin_panel', 'can_manage_roles']), now]
+    );
 
-    db.prepare(
-      `INSERT INTO user_roles (user_id, role_id, expires_at, assigned_by, assigned_at) VALUES (?, ?, NULL, ?, ?)`
-    ).run(testUserId, testRoleId, testUserId, now);
+    await execute(
+      `INSERT INTO user_roles (user_id, role_id, expires_at, assigned_by, assigned_at) VALUES ($1, $2, NULL, $3, $4)`,
+      [testUserId, testRoleId, testUserId, now]
+    );
 
-    const { roles, staffPermissions } = getUserCustomRoles(testUserId);
+    const { roles, staffPermissions } = await getUserCustomRoles(testUserId);
     expect(roles.some((r) => r.roleId === testRoleId)).toBe(true);
     expect(staffPermissions).toEqual([]);
-    expect(getEffectivePermissions(testUserId, 'Player')).toEqual([]);
+    expect(await getEffectivePermissions(testUserId, 'Player')).toEqual([]);
   });
 
   it('validates upload magic bytes (PNG/GIF), blocks spoofed payloads, and prevents upload path traversal', () => {
@@ -262,9 +273,9 @@ describe('NEXORA CS2 Core Security, Economy, Telemetry & UI Systems', () => {
     expect(resolveUploadPath('bad_file.svg')).toBeNull();
   });
 
-  it('maps V5 profile customization & privacy fields faithfully from database rows', () => {
-    const row = db.prepare('SELECT * FROM users WHERE id = ?').get(testUserId) as Record<string, unknown>;
-    const mapped = mapUserRow(row);
+  it('maps V5 profile customization & privacy fields faithfully from database rows', async () => {
+    const row = (await queryOne<Record<string, unknown>>('SELECT * FROM users WHERE id = $1', [testUserId]))!;
+    const mapped = await mapUserRow(row);
     expect(mapped.privacyProfilePublic).toBe(false);
     expect(mapped.profileCardStyle).toBe('obsidian-glass');
     expect(mapped.notificationPrefs.matchResults).toBe(true);
@@ -416,59 +427,62 @@ describe('NEXORA CS2 Core Security, Economy, Telemetry & UI Systems', () => {
     expect(parsedAll[1].category).toBe('Charms');
   });
 
-  it('safely removes unreferenced fictional cos_* rows and archives referenced legacy items without losing entitlements', () => {
+  it('safely removes unreferenced fictional cos_* rows and archives referenced legacy items without losing entitlements', async () => {
     const unrefId = `cos_vitest_unref_${crypto.randomUUID().slice(0, 6)}`;
     const refId = `cos_vitest_ref_${crypto.randomUUID().slice(0, 6)}`;
     const entId = `ent_vitest_${crypto.randomUUID().slice(0, 6)}`;
     const authId = `skin_vitest_${crypto.randomUUID().slice(0, 6)}`;
 
     try {
-      db.prepare(
+      await execute(
         `INSERT INTO cosmetics (id, name, category, rarity, collection, weapon_type, primary_color, secondary_color, pattern_style, points_price, description, description_mn, featured, image_url, supports_3d, source_name)
-         VALUES (?, 'Fake Unreferenced Skin', 'Rifles', 'Covert', 'Fake', 'rifle', '#fff', '#000', 'fade', 1000, 'Fake', 'Fake', 0, '/assets/cs2/fake.webp', 1, 'legacy')`
-      ).run(unrefId);
-      db.prepare(
+         VALUES ($1, 'Fake Unreferenced Skin', 'Rifles', 'Covert', 'Fake', 'rifle', '#fff', '#000', 'fade', 1000, 'Fake', 'Fake', 0, '/assets/cs2/fake.webp', 1, 'legacy')`,
+        [unrefId]
+      );
+      await execute(
         `INSERT INTO cosmetics (id, name, category, rarity, collection, weapon_type, primary_color, secondary_color, pattern_style, points_price, description, description_mn, featured, image_url, supports_3d, source_name)
-         VALUES (?, 'Legacy Referenced Skin', 'Knives', 'Covert', 'Legacy', 'karambit', '#fff', '#000', 'doppler', 2000, 'Legacy', 'Legacy', 1, '/assets/cs2/fake.webp', 1, 'legacy')`
-      ).run(refId);
-      db.prepare(
+         VALUES ($1, 'Legacy Referenced Skin', 'Knives', 'Covert', 'Legacy', 'karambit', '#fff', '#000', 'doppler', 2000, 'Legacy', 'Legacy', 1, '/assets/cs2/fake.webp', 1, 'legacy')`,
+        [refId]
+      );
+      await execute(
         `INSERT INTO user_entitlements (id, user_id, cosmetic_id, source, created_at)
-         VALUES (?, ?, ?, 'shop', ?)`
-      ).run(entId, testUserId, refId, new Date().toISOString());
+         VALUES ($1, $2, $3, 'shop', $4)`,
+        [entId, testUserId, refId, new Date().toISOString()]
+      );
 
-      migrateLegacyFictionalCosmetics();
+      await migrateLegacyFictionalCosmetics();
 
-      expect(db.prepare('SELECT 1 FROM cosmetics WHERE id = ?').get(unrefId)).toBeUndefined();
-      const archived = db.prepare('SELECT * FROM cosmetics WHERE id = ?').get(refId) as Record<string, unknown>;
+      expect(await queryOne('SELECT 1 FROM cosmetics WHERE id = $1', [unrefId])).toBeUndefined();
+      const archived = (await queryOne<Record<string, unknown>>('SELECT * FROM cosmetics WHERE id = $1', [refId]))!;
       expect(archived).toBeDefined();
       expect(archived.is_published).toBe(0);
       expect(archived.is_enabled).toBe(0);
       expect(archived.image_url).toBeNull();
       expect(archived.source_name).toBe('legacy_fictional_unpublished');
-      expect(db.prepare('SELECT 1 FROM user_entitlements WHERE id = ?').get(entId)).toBeDefined();
+      expect(await queryOne('SELECT 1 FROM user_entitlements WHERE id = $1', [entId])).toBeDefined();
 
       // Authentic published ByMykel cosmetic mapping check
       const now = new Date().toISOString();
-      db.prepare(
+      await execute(
         `INSERT INTO cosmetics (
           id, source_id, name, category, weapon_name, rarity, rarity_color, collection, collections_json, wears_json,
           min_float, max_float, stattrak_available, souvenir_available, weapon_type, primary_color, secondary_color,
           pattern_style, points_price, description, description_mn, featured, image_url, supports_3d,
           source_name, last_synced_at, image_status, image_width, image_height, image_content_type, image_checked_at, is_published, is_enabled
         ) VALUES (
-          ?, ?, 'AWP | Asiimov', 'Rifles', 'AWP', 'Covert', '#EB4B4B', 'The Phoenix Collection', '[]', '["Field-Tested"]',
+          $1, $2, 'AWP | Asiimov', 'Rifles', 'AWP', 'Covert', '#EB4B4B', 'The Phoenix Collection', '[]', '["Field-Tested"]',
           0.18, 1.0, 1, 0, 'rifle', '#EB4B4B', '#0B0D12',
           'asiimov', 2200, 'Authentic CS2 skin', 'Албан ёсны CS2 скин', 1, 'https://community.akamai.steamstatic.com/economy/image/awp-asiimov', 1,
-          'ByMykel CSGO-API', ?, 'verified', 512, 384, 'image/png', ?, 1, 1
-        )`
-      ).run(authId, authId, now, now);
+          'ByMykel CSGO-API', $3, 'verified', 512, 384, 'image/png', $4, 1, 1
+        )`,
+        [authId, authId, now, now]
+      );
 
-      const authRow = db
-        .prepare(
-          `SELECT * FROM cosmetics
-           WHERE id = ? AND source_name = 'ByMykel CSGO-API' AND is_published = 1 AND is_enabled = 1 AND image_status = 'verified'`
-        )
-        .get(authId) as Record<string, unknown>;
+      const authRow = (await queryOne<Record<string, unknown>>(
+        `SELECT * FROM cosmetics
+         WHERE id = $1 AND source_name = 'ByMykel CSGO-API' AND is_published = 1 AND is_enabled = 1 AND image_status = 'verified'`,
+        [authId]
+      ))!;
       const mapped = mapCosmeticRow(authRow);
       expect(mapped.name).toBe('AWP | Asiimov');
       expect(mapped.rarityColor).toBe('#EB4B4B');
@@ -476,12 +490,12 @@ describe('NEXORA CS2 Core Security, Economy, Telemetry & UI Systems', () => {
       expect(mapped.stattrakAvailable).toBe(true);
       expect(mapped.isPublished).toBe(true);
     } finally {
-      db.prepare('DELETE FROM user_entitlements WHERE id = ?').run(entId);
-      db.prepare('DELETE FROM cosmetics WHERE id IN (?, ?, ?)').run(unrefId, refId, authId);
+      await execute('DELETE FROM user_entitlements WHERE id = $1', [entId]);
+      await execute('DELETE FROM cosmetics WHERE id = ANY($1::text[])', [[unrefId, refId, authId]]);
     }
   });
 
-  it('enforces scope ACLs across public channels, clan/officer channels, DMs, and parties', () => {
+  it('enforces scope ACLs across public channels, clan/officer channels, DMs, and parties', async () => {
     const clanId = `clan_v6_${crypto.randomUUID().slice(0, 6)}`;
     const convId = `dm_v6_${crypto.randomUUID().slice(0, 6)}`;
     const partyId = `pty_v6_${crypto.randomUUID().slice(0, 6)}`;
@@ -489,89 +503,88 @@ describe('NEXORA CS2 Core Security, Economy, Telemetry & UI Systems', () => {
 
     try {
       // Seed clan + member + clan channels
-      db.prepare(
+      await execute(
         `INSERT INTO clans (id, name, tag, description, owner_id, elo, wins, losses, created_at)
-         VALUES (?, 'V6 Test Clan', 'V6T', 'Test clan', ?, 1200, 0, 0, ?)`
-      ).run(clanId, testUserId, now);
-      db.prepare("INSERT INTO clan_members (clan_id, user_id, role, joined_at) VALUES (?, ?, 'Member', ?)").run(
-        clanId,
-        testUserId,
-        now
+         VALUES ($1, 'V6 Test Clan', 'V6T', 'Test clan', $2, 1200, 0, 0, $3)`,
+        [clanId, testUserId, now]
       );
-      db.prepare(
+      await execute(
+        "INSERT INTO clan_members (clan_id, user_id, role, joined_at) VALUES ($1, $2, 'Member', $3)",
+        [clanId, testUserId, now]
+      );
+      await execute(
         `INSERT INTO chat_channels (id, slug, name, name_mn, category, scope_id, is_private, is_archived, created_at)
-         VALUES (?, ?, 'Clan HQ', 'Клан', 'clan', ?, 1, 0, ?), (?, ?, 'Officers', 'Офицер', 'clan', ?, 1, 0, ?)`
-      ).run(`ch_clan_${clanId}`, `clan-${clanId}`, clanId, now, `ch_clan_off_${clanId}`, `clan-off-${clanId}`, clanId, now);
+         VALUES ($1, $2, 'Clan HQ', 'Клан', 'clan', $3, 1, 0, $4), ($5, $6, 'Officers', 'Офицер', 'clan', $7, 1, 0, $8)`,
+        [`ch_clan_${clanId}`, `clan-${clanId}`, clanId, now, `ch_clan_off_${clanId}`, `clan-off-${clanId}`, clanId, now]
+      );
 
       // Seed DM & Party scoped only to testUserId
-      db.prepare("INSERT INTO conversations (id, type, created_at, updated_at) VALUES (?, 'dm', ?, ?)").run(
-        convId,
-        now,
-        now
+      await execute(
+        "INSERT INTO conversations (id, type, created_at, updated_at) VALUES ($1, 'dm', $2, $3)",
+        [convId, now, now]
       );
-      db.prepare('INSERT INTO conversation_members (conversation_id, user_id, joined_at) VALUES (?, ?, ?)').run(
-        convId,
-        testUserId,
-        now
+      await execute(
+        'INSERT INTO conversation_members (conversation_id, user_id, joined_at) VALUES ($1, $2, $3)',
+        [convId, testUserId, now]
       );
-      db.prepare(
-        "INSERT INTO parties (id, leader_id, mode, region, status, created_at, updated_at) VALUES (?, ?, 'Competitive 5v5', 'MN-UB', 'open', ?, ?)"
-      ).run(partyId, testUserId, now, now);
-      db.prepare('INSERT INTO party_members (party_id, user_id, is_ready, joined_at) VALUES (?, ?, 1, ?)').run(
-        partyId,
-        testUserId,
-        now
+      await execute(
+        "INSERT INTO parties (id, leader_id, mode, region, status, created_at, updated_at) VALUES ($1, $2, 'Competitive 5v5', 'MN-UB', 'open', $3, $4)",
+        [partyId, testUserId, now, now]
+      );
+      await execute(
+        'INSERT INTO party_members (party_id, user_id, is_ready, joined_at) VALUES ($1, $2, 1, $3)',
+        [partyId, testUserId, now]
       );
 
       // Public community channel allows read for guests and members
-      expect(canUserAccessScope(null, 'channel', 'ch_general')).toBe(true);
+      expect(await canUserAccessScope(null, 'channel', 'ch_general')).toBe(true);
       // Member can access member clan channel, NOT officer-only channel, and NOT outsider testOppId
-      expect(canUserAccessScope(testUserId, 'channel', `ch_clan_${clanId}`, 'Player')).toBe(true);
-      expect(canUserAccessScope(testUserId, 'channel', `ch_clan_off_${clanId}`, 'Player')).toBe(false);
-      expect(canUserAccessScope(testOppId, 'channel', `ch_clan_${clanId}`, 'Player')).toBe(false);
+      expect(await canUserAccessScope(testUserId, 'channel', `ch_clan_${clanId}`, 'Player')).toBe(true);
+      expect(await canUserAccessScope(testUserId, 'channel', `ch_clan_off_${clanId}`, 'Player')).toBe(false);
+      expect(await canUserAccessScope(testOppId, 'channel', `ch_clan_${clanId}`, 'Player')).toBe(false);
 
       // DM & Party isolation
-      expect(canUserAccessScope(testUserId, 'dm', convId, 'Player')).toBe(true);
-      expect(canUserAccessScope(testOppId, 'dm', convId, 'Player')).toBe(false);
-      expect(canUserAccessScope(testUserId, 'party', partyId, 'Player')).toBe(true);
-      expect(canUserAccessScope(testOppId, 'party', partyId, 'Player')).toBe(false);
+      expect(await canUserAccessScope(testUserId, 'dm', convId, 'Player')).toBe(true);
+      expect(await canUserAccessScope(testOppId, 'dm', convId, 'Player')).toBe(false);
+      expect(await canUserAccessScope(testUserId, 'party', partyId, 'Player')).toBe(true);
+      expect(await canUserAccessScope(testOppId, 'party', partyId, 'Player')).toBe(false);
 
       // Revoking clan membership immediately blocks clan channel access
-      db.prepare('DELETE FROM clan_members WHERE clan_id = ? AND user_id = ?').run(clanId, testUserId);
-      expect(canUserAccessScope(testUserId, 'channel', `ch_clan_${clanId}`, 'Player')).toBe(false);
+      await execute('DELETE FROM clan_members WHERE clan_id = $1 AND user_id = $2', [clanId, testUserId]);
+      expect(await canUserAccessScope(testUserId, 'channel', `ch_clan_${clanId}`, 'Player')).toBe(false);
     } finally {
-      db.prepare('DELETE FROM party_members WHERE party_id = ?').run(partyId);
-      db.prepare('DELETE FROM parties WHERE id = ?').run(partyId);
-      db.prepare('DELETE FROM conversation_members WHERE conversation_id = ?').run(convId);
-      db.prepare('DELETE FROM conversations WHERE id = ?').run(convId);
-      db.prepare('DELETE FROM chat_channels WHERE scope_id = ?').run(clanId);
-      db.prepare('DELETE FROM clan_members WHERE clan_id = ?').run(clanId);
-      db.prepare('DELETE FROM clans WHERE id = ?').run(clanId);
+      await execute('DELETE FROM party_members WHERE party_id = $1', [partyId]);
+      await execute('DELETE FROM parties WHERE id = $1', [partyId]);
+      await execute('DELETE FROM conversation_members WHERE conversation_id = $1', [convId]);
+      await execute('DELETE FROM conversations WHERE id = $1', [convId]);
+      await execute('DELETE FROM chat_channels WHERE scope_id = $1', [clanId]);
+      await execute('DELETE FROM clan_members WHERE clan_id = $1', [clanId]);
+      await execute('DELETE FROM clans WHERE id = $1', [clanId]);
     }
   });
 
-  it('respects user presence privacy settings and invisible status for non-self viewers', () => {
+  it('respects user presence privacy settings and invisible status for non-self viewers', async () => {
     try {
-      db.prepare("UPDATE users SET presence_privacy = 'everyone' WHERE id = ?").run(testUserId);
-      setUserPresence(testUserId, { status: 'online', manualStatus: 'online', activityText: 'Retake' });
-      expect(getEffectiveUserPresence(testUserId, testOppId).status).toBe('online');
+      await execute("UPDATE users SET presence_privacy = 'everyone' WHERE id = $1", [testUserId]);
+      await setUserPresence(testUserId, { status: 'online', manualStatus: 'online', activityText: 'Retake' });
+      expect((await getEffectiveUserPresence(testUserId, testOppId)).status).toBe('online');
 
       // Invisible hides online status from others while visible to self
-      setUserPresence(testUserId, { status: 'invisible', manualStatus: 'invisible' });
-      expect(getEffectiveUserPresence(testUserId, testOppId).status).toBe('offline');
-      expect(getEffectiveUserPresence(testUserId, testUserId).status).toBe('invisible');
+      await setUserPresence(testUserId, { status: 'invisible', manualStatus: 'invisible' });
+      expect((await getEffectiveUserPresence(testUserId, testOppId)).status).toBe('offline');
+      expect((await getEffectiveUserPresence(testUserId, testUserId)).status).toBe('invisible');
 
       // Friends-only hides online status from strangers
-      setUserPresence(testUserId, { status: 'online', manualStatus: 'online' });
-      db.prepare("UPDATE users SET presence_privacy = 'friends' WHERE id = ?").run(testUserId);
-      expect(getEffectiveUserPresence(testUserId, testOppId).status).toBe('offline');
+      await setUserPresence(testUserId, { status: 'online', manualStatus: 'online' });
+      await execute("UPDATE users SET presence_privacy = 'friends' WHERE id = $1", [testUserId]);
+      expect((await getEffectiveUserPresence(testUserId, testOppId)).status).toBe('offline');
     } finally {
-      db.prepare("UPDATE users SET presence_privacy = 'everyone' WHERE id = ?").run(testUserId);
-      db.prepare('DELETE FROM user_presence WHERE user_id = ?').run(testUserId);
+      await execute("UPDATE users SET presence_privacy = 'everyone' WHERE id = $1", [testUserId]);
+      await execute('DELETE FROM user_presence WHERE user_id = $1', [testUserId]);
     }
   });
 
-  it('hydrates matchmaking lobbies honestly with unconfigured server states and spectator delay enforcement', () => {
+  it('hydrates matchmaking lobbies honestly with unconfigured server states and spectator delay enforcement', async () => {
     const lobbyId = `lob_v6_${crypto.randomUUID().slice(0, 6)}`;
     const now = new Date().toISOString();
     const recentEvtId = `lme_recent_${crypto.randomUUID().slice(0, 6)}`;
@@ -579,27 +592,31 @@ describe('NEXORA CS2 Core Security, Economy, Telemetry & UI Systems', () => {
     const oldIso = new Date(Date.now() - 120_000).toISOString();
 
     try {
-      db.prepare(
+      await execute(
         `INSERT INTO matches (id, server_id, season_id, map, mode, score_ct, score_t, status, started_at)
-         VALUES (?, 'srv_comp_1', 's1', 'de_mirage', 'Competitive 5v5', 7, 5, 'live', ?)`
-      ).run(`${lobbyId}_m`, now);
+         VALUES ($1, 'srv_comp_1', 's1', 'de_mirage', 'Competitive 5v5', 7, 5, 'live', $2)`,
+        [`${lobbyId}_m`, now]
+      );
 
-      db.prepare(
+      await execute(
         `INSERT INTO match_lobbies (id, queue_id, match_id, mode, region, status, map_pool_json, selected_map, connect_address, spectator_delay_sec, created_at, updated_at)
-         VALUES (?, 'mq_comp_5v5', ?, 'Competitive 5v5', 'MN-UB', 'live', ?, 'de_mirage', NULL, 30, ?, ?)`
-      ).run(lobbyId, `${lobbyId}_m`, JSON.stringify(COMPETITIVE_MAP_POOL), now, now);
+         VALUES ($1, 'mq_comp_5v5', $2, 'Competitive 5v5', 'MN-UB', 'live', $3, 'de_mirage', NULL, 30, $4, $5)`,
+        [lobbyId, `${lobbyId}_m`, JSON.stringify(COMPETITIVE_MAP_POOL), now, now]
+      );
 
-      db.prepare(
+      await execute(
         `INSERT INTO match_lobby_players (lobby_id, user_id, team, elo_at_start, accepted, accepted_at)
-         VALUES (?, ?, 'CT', 1200, 1, ?)`
-      ).run(lobbyId, testUserId, now);
+         VALUES ($1, $2, 'CT', 1200, 1, $3)`,
+        [lobbyId, testUserId, now]
+      );
 
-      db.prepare(
+      await execute(
         `INSERT INTO live_match_events (id, match_id, round_number, event_type, payload_json, created_at)
-         VALUES (?, ?, 11, 'round_end', '{"winner":"CT"}', ?), (?, ?, 12, 'round_end', '{"winner":"T"}', ?)`
-      ).run(oldEvtId, `${lobbyId}_m`, oldIso, recentEvtId, `${lobbyId}_m`, now);
+         VALUES ($1, $2, 11, 'round_end', '{"winner":"CT"}', $3), ($4, $5, 12, 'round_end', '{"winner":"T"}', $6)`,
+        [oldEvtId, `${lobbyId}_m`, oldIso, recentEvtId, `${lobbyId}_m`, now]
+      );
 
-      const spectatorView = getHydratedMatchLobby(lobbyId, testOppId);
+      const spectatorView = await getHydratedMatchLobby(lobbyId, testOppId);
       expect(spectatorView).not.toBeNull();
       expect(spectatorView!.serverConfigured).toBe(false);
       expect(spectatorView!.connectAddress).toBeNull();
@@ -608,40 +625,42 @@ describe('NEXORA CS2 Core Security, Economy, Telemetry & UI Systems', () => {
       expect(spectatorView!.liveEvents.some((e) => e.id === recentEvtId)).toBe(false);
 
       // Participant sees immediate live events
-      const participantView = getHydratedMatchLobby(lobbyId, testUserId);
+      const participantView = await getHydratedMatchLobby(lobbyId, testUserId);
       expect(participantView!.liveEvents.some((e) => e.id === recentEvtId)).toBe(true);
     } finally {
-      db.prepare('DELETE FROM live_match_events WHERE match_id = ?').run(`${lobbyId}_m`);
-      db.prepare('DELETE FROM match_lobby_players WHERE lobby_id = ?').run(lobbyId);
-      db.prepare('DELETE FROM match_lobbies WHERE id = ?').run(lobbyId);
-      db.prepare('DELETE FROM matches WHERE id = ?').run(`${lobbyId}_m`);
+      await execute('DELETE FROM live_match_events WHERE match_id = $1', [`${lobbyId}_m`]);
+      await execute('DELETE FROM match_lobby_players WHERE lobby_id = $1', [lobbyId]);
+      await execute('DELETE FROM match_lobbies WHERE id = $1', [lobbyId]);
+      await execute('DELETE FROM matches WHERE id = $1', [`${lobbyId}_m`]);
     }
   });
 
-  it('publishes monotonic realtime_events sequences and persists profile showcase ordering', () => {
-    const seq1 = publishRealtimeEvent('global', 'test_ping', { n: 1 });
-    const seq2 = publishRealtimeEvent('global', 'test_ping', { n: 2 });
+  it('publishes monotonic realtime_events sequences and persists profile showcase ordering', async () => {
+    const seq1 = await publishRealtimeEvent('global', 'test_ping', { n: 1 });
+    const seq2 = await publishRealtimeEvent('global', 'test_ping', { n: 2 });
     expect(seq2).toBeGreaterThan(seq1);
 
-    const health = getRealtimeHealthStats();
+    const health = await getRealtimeHealthStats();
     expect(health.latestEventSeq).toBeGreaterThanOrEqual(seq2);
 
     const modA = `psm_${crypto.randomUUID().slice(0, 8)}`;
     const modB = `psm_${crypto.randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
     try {
-      db.prepare(
+      await execute(
         `INSERT INTO profile_showcase_modules (id, user_id, module_type, title, config_json, sort_order, is_visible, updated_at)
-         VALUES (?, ?, 'rank_showcase', 'Rank', '{}', 0, 1, ?), (?, ?, 'custom_spotlight', 'Bio Note', '{"text":"Sniper"}', 1, 1, ?)`
-      ).run(modA, testUserId, now, modB, testUserId, now);
+         VALUES ($1, $2, 'rank_showcase', 'Rank', '{}', 0, 1, $3), ($4, $5, 'custom_spotlight', 'Bio Note', '{"text":"Sniper"}', 1, 1, $6)`,
+        [modA, testUserId, now, modB, testUserId, now]
+      );
 
-      const rows = db
-        .prepare('SELECT id, module_type, sort_order FROM profile_showcase_modules WHERE user_id = ? ORDER BY sort_order ASC')
-        .all(testUserId) as Array<{ id: string; module_type: string; sort_order: number }>;
+      const rows = await queryAll<{ id: string; module_type: string; sort_order: number }>(
+        'SELECT id, module_type, sort_order FROM profile_showcase_modules WHERE user_id = $1 ORDER BY sort_order ASC',
+        [testUserId]
+      );
       expect(rows.map((r) => r.module_type)).toEqual(['rank_showcase', 'custom_spotlight']);
     } finally {
-      db.prepare('DELETE FROM profile_showcase_modules WHERE id IN (?, ?)').run(modA, modB);
-      db.prepare('DELETE FROM realtime_events WHERE seq IN (?, ?)').run(seq1, seq2);
+      await execute('DELETE FROM profile_showcase_modules WHERE id = ANY($1::text[])', [[modA, modB]]);
+      await execute('DELETE FROM realtime_events WHERE seq = ANY($1::bigint[])', [[seq1, seq2]]);
     }
   });
 
